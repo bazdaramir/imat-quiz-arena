@@ -1,0 +1,25 @@
+{
+  "name": "@imat/render",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Server-side card rendering: MathJax (SVG) + Satori layout + resvg PNG.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:coverage": "vitest run",
+    "screens": "tsx scripts/screens.ts",
+    "bench": "tsx scripts/bench.ts"
+  },
+  "dependencies": {
+    "@fontsource/inter": "^5.3.1",
+    "@fontsource/noto-sans-math": "^5.3.1",
+    "@fontsource/vazirmatn": "^5.3.1",
+    "@resvg/resvg-js": "^2.6.2",
+    "mathjax-full": "3.2.2",
+    "satori": "^0.64.3"
+  }
+}

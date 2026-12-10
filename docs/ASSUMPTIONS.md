@@ -1,0 +1,28 @@
+# Assumptions log
+
+Append-only, dated. Each entry: decision → why. Revisit with the client via `OPEN_QUESTIONS.md`.
+
+## 2026-12-11 — Stage 1
+
+1. **ORM: Drizzle** (not Prisma). Lighter runtime, SQL-first, no engine binary, and plays well with hand-written SQL for `ltree`, `pg_trgm` and enums. DDL lives in `apps/bot/migrations/*.sql` (applied by a tiny migrator, tracked in `schema_migrations`); `src/db/schema.ts` mirrors the tables used from code.
+2. **Timers: in-process timers + deadlines persisted in the Redis snapshot**, instead of BullMQ delayed jobs. With one authoritative bot process (§3) BullMQ adds a moving part without extra safety: every deadline (`lobbyDeadline`, question `deadline`) is part of the persisted game state and is re-armed on restart (`Resume` event). Revisit if we ever run more than one game runner.
+3. **Production runs TypeScript via `tsx`** (no separate build step). Simpler for a 3-person team; startup cost is ~1 s. Can switch to a bundled build later without code changes.
+4. **Card number is baked into the image** (`Q3/10`), so the render-cache key is `(question_version, option_order, variant, number/total, theme)`. Cards are pre-rendered for the lobby's provisional selection and re-checked at start; questions swapped at start are rendered during the 5 s countdown.
+5. **Question selection happens twice**: provisionally at lobby creation (excluding the starter's last 50 games, so cards can be pre-rendered) and finally at start (excluding questions any ready player saw recently, replacing only conflicting ones).
+6. **Reading grace** (R9): within the first G seconds points are full; after G the curve is rescaled over the remaining `T − G` seconds so it stays continuous (500–1000).
+7. **Streak bonus default OFF** (group setting); when on: +50 for the 3rd consecutive correct answer, +100 for the 4th…, capped at +200 per answer.
+8. **Levels**: everyone starts at level 1; level n+1 is reached at cumulative XP ≥ `round(100 × n^1.5)` (100, 283, 520, …).
+9. **XP is applied already in Stage 1** at game end (R11 needs no rating), so results can show XP and level. Ranked tiers/rating changes arrive in Stage 2; Stage 1 games are stored with `rated = false`.
+10. **Recovery of an open question** (R8): the question is _re-opened_ with a notice and a fresh timer; answers already given to that question are discarded (same fair window for everyone), answers to earlier questions stay. Buttons on the old message still work for the re-opened question (same callback data; timing is measured from the new `opened_at`).
+11. **Callback data** also covers lobby buttons (`r` ready, `l` leave, `s` start, `c` cancel, `p` play again), each HMAC-signed like answers. MAC = first 8 bytes of HMAC-SHA256, base64url (64-bit tag).
+12. **Answers before `opened_at`** (a tap in the few ms between Telegram delivering the photo and our send call returning) are rejected with "the question isn't open yet" rather than accepted with 0 latency.
+13. **Persian names**: the results card is a plain SVG template so resvg does real text shaping/bidi with the bundled Vazirmatn font; emoji are stripped from names on cards (no emoji font bundled). Question cards use Satori (English content).
+14. **Card theme**: one dark navy card for both Telegram light and dark themes (the image carries its own background).
+15. **Late join** starts with 0 points for missed questions; a late joiner can answer the question that is open when they join and counts towards "everyone answered" from that moment.
+16. **Group admin check** uses `getChatMember`, cached 5 minutes per (chat, user).
+17. **Lobby edits** are throttled to ≤ 1 per 4 s and coalesced; all outgoing calls share the per-chat queue (burst 2, ≥ 3 s refill, hard cap 20 per rolling 60 s for groups; 1/s for private chats; 25/s global).
+18. **Default topic** for `/quiz` without a topic is **Mixed** (all approved questions). Topic queries match aliases (`bio`, `chem`, `phys`, `math`, `logic`, `gk`), slugs and name prefixes at any depth.
+19. **Import** treats rows whose normalized text is > 0.8 trigram-similar to an existing APPROVED/PENDING question as duplicates and skips them (report lists them). LaTeX is compiled during import; rows with TeX errors are rejected.
+20. **Images** in imports: `https://` URLs or `data:image/png|jpeg;base64,…`, ≤ 2 MB, stored under `MEDIA_DIR` (Docker volume) and referenced from `media`.
+21. **Weekly digest, /top, /me cards** are Stage 2; `/me` returns a text summary in Stage 1 and the "My stats" button deep-links to it.
+22. Weekly Duolingo-style leagues are out of scope (R14 note) — see `ARCHITECTURE.md` › Later.

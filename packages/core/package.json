@@ -1,0 +1,15 @@
+{
+  "name": "@imat/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Pure game engine, scoring, ranking, XP and question selection (no I/O).",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  }
+}

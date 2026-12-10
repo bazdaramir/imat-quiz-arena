@@ -1,0 +1,34 @@
+import Fastify, { type FastifyInstance } from "fastify";
+import { webhookCallback, type Bot } from "grammy";
+import type { Metrics } from "../metrics.ts";
+
+export interface ServerDeps {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  bot: Bot<any>;
+  metrics: Metrics;
+  webhookSecret?: string;
+  health: () => Promise<Record<string, boolean>>;
+  gauges: () => Record<string, number>;
+}
+
+export const WEBHOOK_PATH = "/telegram/webhook";
+
+export function createServer(d: ServerDeps): FastifyInstance {
+  const app = Fastify({ logger: false, bodyLimit: 1024 * 1024 });
+  if (d.webhookSecret) {
+    // grammY checks X-Telegram-Bot-Api-Secret-Token against secretToken and rejects mismatches with 401.
+    app.post(
+      WEBHOOK_PATH,
+      webhookCallback(d.bot, "fastify", { secretToken: d.webhookSecret, timeoutMilliseconds: 55_000 }),
+    );
+  }
+  app.get("/healthz", async (_req, reply) => {
+    const checks = await d.health();
+    const ok = Object.values(checks).every(Boolean);
+    return reply.code(ok ? 200 : 503).send({ ok, ...checks });
+  });
+  app.get("/metrics", async (_req, reply) =>
+    reply.type("text/plain; version=0.0.4").send(d.metrics.render(d.gauges())),
+  );
+  return app;
+}

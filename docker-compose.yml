@@ -1,0 +1,39 @@
+# Development: Postgres + Redis (+ the bot with live reload, using long polling when WEBHOOK_URL is empty).
+#   docker compose up -d postgres redis      # infra only, run the bot on the host with `pnpm dev`
+#   docker compose --profile bot up           # everything in containers
+name: imat-quiz-dev
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: imat
+      POSTGRES_PASSWORD: imat
+      POSTGRES_DB: imat_quiz
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U imat -d imat_quiz"]
+      interval: 5s
+      retries: 20
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    ports: ["6379:6379"]
+    volumes: [redisdata:/data]
+  bot:
+    profiles: ["bot"]
+    build: .
+    command: ["pnpm", "--filter", "@imat/bot", "dev"]
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://imat:imat@postgres:5432/imat_quiz
+      REDIS_URL: redis://redis:6379
+    volumes:
+      - ./apps/bot/src:/app/apps/bot/src
+      - ./packages:/app/packages
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+volumes:
+  pgdata:
+  redisdata:

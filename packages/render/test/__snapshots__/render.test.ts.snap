@@ -1,0 +1,15 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`question cards (golden snapshots) > biology: stable SVG and a valid 1080px PNG 1`] = `"4024e01df997ed865d7dd99d291f69956d67053af1095c4e6ad384eafab5d5dc"`;
+
+exports[`question cards (golden snapshots) > chemistry: stable SVG and a valid 1080px PNG 1`] = `"9b13164d7f1b27f8cca6b0bf0cde76dce9fb36a8b62bca0d8f78b5448e9b94f0"`;
+
+exports[`question cards (golden snapshots) > logic: stable SVG and a valid 1080px PNG 1`] = `"b427f348bc0598719b5a369286e94add8e90e4da6a9f44aaabe8cd53deeaca79"`;
+
+exports[`question cards (golden snapshots) > math: stable SVG and a valid 1080px PNG 1`] = `"10c84dcf2ca63b1601b482e776e960730c4feb2beb4c9f56ec70fddfc632b3dd"`;
+
+exports[`question cards (golden snapshots) > physics: stable SVG and a valid 1080px PNG 1`] = `"a70f3b8c68db069db2b36e877ffe9827139442aaaaf6d6207dbfbd0a34e35403"`;
+
+exports[`question cards (golden snapshots) > reveal variant differs and includes the explanation 1`] = `"e47ec54adaad617f59d0364120ec43568f8d19e1a230886121558872de21f081"`;
+
+exports[`results card > renders podium + table with Persian names and strips emoji 1`] = `"aa1a9f3cd9299519c64b459dfe7bedb13610c25fbe3698fea6ae73f533f2ab2e"`;

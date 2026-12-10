@@ -1,0 +1,314 @@
+import { ALLOWED_QUESTION_COUNTS, escapeHtml, t, type GroupSettings } from "@imat/shared";
+import { Bot, InlineKeyboard, type Context } from "grammy";
+import type { BotFullInfo } from "grammy/types";
+import { TOPIC_ALIASES } from "../db/seed-data.ts";
+import { importQuestionsFile } from "../import/importer.ts";
+import type { Logger } from "../logger.ts";
+import type { Metrics } from "../metrics.ts";
+import type { Repo, TopicRow } from "../repo/types.ts";
+import type { GameRuntime } from "../runtime/game-runtime.ts";
+import { verifyCallback } from "../telegram/callback.ts";
+import { displayName } from "../telegram/texts.ts";
+
+export interface BotDeps {
+  token: string;
+  botInfo?: BotFullInfo;
+  runtime: GameRuntime;
+  repo: Repo;
+  log: Logger;
+  metrics: Metrics;
+  callbackSecret: string;
+  ownerTgId: string;
+  defaultTz: string;
+  mediaDir: string;
+  /** Downloads a Telegram file by file_id (injected so tests need no network). */
+  downloadFile?: (fileId: string) => Promise<Buffer>;
+}
+
+type Ctx = Context & { receivedAt?: number };
+
+const ADMIN_STATUSES = new Set(["administrator", "creator"]);
+
+/** Resolves a topic query ("bio", "genetics", "mixed") to a topic row; null = mixed. */
+export function resolveTopic(query: string, topics: TopicRow[]): TopicRow | null | undefined {
+  const q = query.trim().toLowerCase();
+  if (!q || q === "mixed" || q === "all") return null;
+  const alias = TOPIC_ALIASES[q];
+  if (alias) return topics.find((t) => t.path === alias);
+  const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]/g, "");
+  const nq = norm(q);
+  const matches = topics.filter(
+    (t) => t.slug === q || norm(t.name).startsWith(nq) || norm(t.slug).startsWith(nq),
+  );
+  matches.sort((a, b) => a.path.split(".").length - b.path.split(".").length);
+  return matches[0];
+}
+
+export function parseQuizArgs(text: string): { count?: number; topic: string; badCount: boolean } {
+  const parts = text.trim().split(/\s+/).filter(Boolean);
+  let count: number | undefined;
+  let badCount = false;
+  const rest: string[] = [];
+  for (const p of parts) {
+    if (/^\d+$/.test(p) && count === undefined) {
+      const n = Number(p);
+      if ((ALLOWED_QUESTION_COUNTS as readonly number[]).includes(n)) count = n;
+      else badCount = true;
+    } else rest.push(p);
+  }
+  return { count, topic: rest.join(" "), badCount };
+}
+
+export function createBot(d: BotDeps): Bot<Ctx> {
+  const bot = new Bot<Ctx>(d.token, d.botInfo ? { botInfo: d.botInfo } : {});
+  const adminCache = new Map<string, { ok: boolean; at: number }>();
+  const seenUsers = new Map<string, number>();
+  const rate = new Map<string, { n: number; since: number }>();
+  const pendingImport = new Map<string, number>();
+
+  const isChatAdmin = async (chatId: string, userId: string): Promise<boolean> => {
+    const key = `${chatId}:${userId}`;
+    const hit = adminCache.get(key);
+    if (hit && Date.now() - hit.at < 5 * 60_000) return hit.ok;
+    const m = await bot.api.getChatMember(chatId, Number(userId)).catch(() => null);
+    const ok = !!m && ADMIN_STATUSES.has(m.status);
+    adminCache.set(key, { ok, at: Date.now() });
+    return ok;
+  };
+
+  const isBotAdmin = async (userId: string) =>
+    userId === d.ownerTgId || (await d.repo.getAdminRole(userId)) !== null;
+
+  const groupOf = async (ctx: Ctx): Promise<{ groupId: string; settings: GroupSettings }> => {
+    const chat = ctx.chat!;
+    return d.repo.upsertGroup(
+      { tgChatId: String(chat.id), title: "title" in chat ? (chat.title ?? "") : "", type: chat.type },
+      d.defaultTz,
+    );
+  };
+
+  // Server receive time is captured before anything else touches the update (A1).
+  bot.use(async (ctx, next) => {
+    ctx.receivedAt = Date.now();
+    await next();
+  });
+
+  // Keep users fresh (but never on the hot answer path; players were upserted when they pressed Ready).
+  bot.use(async (ctx, next) => {
+    const u = ctx.from;
+    const isAnswer = ctx.callbackQuery?.data?.startsWith("a:") ?? false;
+    if (u && !u.is_bot && !isAnswer) {
+      const id = String(u.id);
+      const last = seenUsers.get(id) ?? 0;
+      if (Date.now() - last > 10 * 60_000 || ctx.callbackQuery || ctx.message?.text?.startsWith("/")) {
+        await d.repo.upsertUser({
+          tgUserId: id,
+          username: u.username ?? null,
+          firstName: u.first_name,
+          lastName: u.last_name ?? null,
+          languageCode: u.language_code ?? null,
+        });
+        seenUsers.set(id, Date.now());
+        if (seenUsers.size > 50_000) seenUsers.clear();
+      }
+    }
+    await next();
+  });
+
+  bot.on("my_chat_member", async (ctx) => {
+    if (ctx.chat.type === "group" || ctx.chat.type === "supergroup") await groupOf(ctx);
+  });
+
+  bot.command("start", async (ctx) => {
+    if (ctx.chat.type !== "private") return;
+    if (ctx.match === "me") return sendMe(ctx);
+    await ctx.reply(t("start.welcome"), {
+      parse_mode: "HTML",
+      reply_markup: new InlineKeyboard().url(
+        t("start.addToGroup"),
+        `https://t.me/${ctx.me.username}?startgroup=true`,
+      ),
+    });
+  });
+
+  bot.command("help", async (ctx) => {
+    const topics = (await d.repo.listTopics()).filter((x) => !x.path.includes(".")).map((x) => x.name);
+    await ctx.reply(t("help.text", { topics: escapeHtml(topics.join(", ")) }), { parse_mode: "HTML" });
+  });
+
+  bot.command("privacy", (ctx) => ctx.reply(t("privacy.text"), { parse_mode: "HTML" }));
+
+  const sendMe = async (ctx: Ctx) => {
+    const s = await d.repo.getUserSummary(String(ctx.from!.id));
+    await ctx.reply(
+      t("me.text", {
+        name: escapeHtml(s?.name || ctx.from!.first_name),
+        level: s?.level ?? 1,
+        xp: s?.xp ?? 0,
+        games: s?.games ?? 0,
+        correct: s?.correct ?? 0,
+        answered: s?.answered ?? 0,
+      }),
+      { parse_mode: "HTML" },
+    );
+  };
+  bot.command("me", sendMe);
+
+  bot.command("quiz", async (ctx) => {
+    if (ctx.chat.type !== "group" && ctx.chat.type !== "supergroup") return ctx.reply(t("group.only"));
+    const args = parseQuizArgs(ctx.match ?? "");
+    if (args.badCount) return ctx.reply(t("lobby.badCount", { allowed: ALLOWED_QUESTION_COUNTS.join(", ") }));
+    const topics = await d.repo.listTopics();
+    const topic = resolveTopic(args.topic, topics);
+    if (topic === undefined) {
+      const roots = topics.filter((x) => !x.path.includes(".")).map((x) => x.slug);
+      return ctx.reply(
+        t("lobby.unknownTopic", { topic: escapeHtml(args.topic), topics: ["mixed", ...roots].join(", ") }),
+        {
+          parse_mode: "HTML",
+        },
+      );
+    }
+    const group = await groupOf(ctx);
+    await d.repo.markMemberSeen(group.groupId, String(ctx.from!.id)).catch(() => undefined);
+    const res = await d.runtime.startLobby({
+      chatId: String(ctx.chat.id),
+      groupId: group.groupId,
+      groupSettings: group.settings,
+      starter: { tgUserId: String(ctx.from!.id), name: displayName(ctx.from!) },
+      questionCount: args.count,
+      topic: topic ? { id: topic.id, label: topic.label } : null,
+    });
+    if (res.kind === "running") {
+      await ctx.reply(t("lobby.alreadyRunning", { link: res.link || "↑" }), {
+        link_preview_options: { is_disabled: true },
+      });
+    } else if (res.kind === "no_questions") {
+      await ctx.reply(t("lobby.noQuestions"));
+    }
+  });
+
+  bot.command("cancel", async (ctx) => {
+    if (ctx.chat.type === "private") return;
+    const chatId = String(ctx.chat.id);
+    const userId = String(ctx.from!.id);
+    await d.runtime.cancelByCommand(chatId, { tgUserId: userId, name: displayName(ctx.from!) }, () =>
+      isChatAdmin(chatId, userId),
+    );
+  });
+
+  bot.command("settings", async (ctx) => {
+    if (ctx.chat.type === "private") return ctx.reply(t("group.only"));
+    if (!(await isChatAdmin(String(ctx.chat.id), String(ctx.from!.id))))
+      return ctx.reply(t("settings.adminsOnly"));
+    const { settings: s } = await groupOf(ctx);
+    const onOff = (b: boolean) => t(b ? "on" : "off");
+    await ctx.reply(
+      t("settings.text", {
+        count: s.questionCount,
+        seconds: s.questionTimeSec,
+        min: s.minPlayers,
+        max: s.maxPlayers,
+        lobby: s.lobbyTimeoutSec,
+        lateJoin: onOff(s.lateJoin),
+        accuracy: onOff(s.accuracyMode),
+        streak: onOff(s.streakBonus),
+        digest: onOff(s.weeklyDigest),
+        tz: s.timezone,
+        lang: s.language,
+      }),
+      { parse_mode: "HTML" },
+    );
+  });
+
+  bot.command("stats", async (ctx) => {
+    if (ctx.chat.type !== "private") return;
+    if (!(await isBotAdmin(String(ctx.from!.id)))) return ctx.reply(t("admin.only"));
+    const s = await d.repo.getStats();
+    await ctx.reply(t("stats.text", { ...s, active: d.runtime.activeCount }), { parse_mode: "HTML" });
+  });
+
+  const runImport = async (ctx: Ctx, fileId: string, fileName: string) => {
+    if (!d.downloadFile) return;
+    try {
+      const content = await d.downloadFile(fileId);
+      const report = await importQuestionsFile(d.repo, content, fileName, {
+        mediaDir: d.mediaDir,
+        createdByTg: String(ctx.from!.id),
+      });
+      const errors = report.invalid
+        .slice(0, 15)
+        .map((e) => `\n• row ${e.row}: ${e.error}`)
+        .join("");
+      await ctx.reply(
+        t("import.report", {
+          total: report.total,
+          imported: report.imported,
+          invalid: report.invalid.length,
+          duplicates: report.duplicates.length,
+          errors: escapeHtml(errors),
+        }),
+      );
+    } catch (err) {
+      d.log.warn({ err }, "import failed");
+      await ctx.reply(t("import.failed", { error: (err as Error).message }));
+    }
+  };
+
+  bot.command("import", async (ctx) => {
+    if (ctx.chat.type !== "private") return ctx.reply(t("dm.only"));
+    if (!(await isBotAdmin(String(ctx.from!.id)))) return ctx.reply(t("admin.only"));
+    const doc = ctx.message?.document ?? ctx.message?.reply_to_message?.document;
+    if (doc) return runImport(ctx, doc.file_id, doc.file_name ?? "import");
+    pendingImport.set(String(ctx.from!.id), Date.now());
+    await ctx.reply(t("import.prompt"));
+  });
+
+  bot.on("message:document", async (ctx) => {
+    if (ctx.chat.type !== "private") return;
+    const uid = String(ctx.from.id);
+    const pending = pendingImport.get(uid);
+    const captioned = ctx.message.caption?.trim().startsWith("/import") ?? false;
+    if (!captioned && !(pending && Date.now() - pending < 10 * 60_000)) return;
+    if (!(await isBotAdmin(uid))) return ctx.reply(t("admin.only"));
+    pendingImport.delete(uid);
+    await runImport(ctx, ctx.message.document.file_id, ctx.message.document.file_name ?? "import");
+  });
+
+  bot.on("callback_query:data", async (ctx) => {
+    const receivedAt = ctx.receivedAt ?? Date.now();
+    const data = verifyCallback(d.callbackSecret, ctx.callbackQuery.data);
+    const chat = ctx.callbackQuery.message?.chat;
+    if (!data || !chat) {
+      d.metrics.inc("callbacks_rejected_total");
+      return ctx.answerCallbackQuery({ text: t("toast.badButton") });
+    }
+    const uid = String(ctx.from.id);
+    const r = rate.get(uid);
+    if (r && receivedAt - r.since < 3_000) {
+      r.n++;
+      if (r.n > 8) {
+        d.metrics.inc("callbacks_rate_limited_total");
+        return ctx.answerCallbackQuery({ text: t("toast.slowDown") });
+      }
+    } else rate.set(uid, { n: 1, since: receivedAt });
+    if (rate.size > 50_000) rate.clear();
+
+    const chatId = String(chat.id);
+    const text = await d.runtime.onCallback(
+      data,
+      { tgUserId: uid, name: displayName(ctx.from) },
+      chatId,
+      receivedAt,
+      () => isChatAdmin(chatId, uid),
+      () => groupOf(ctx),
+    );
+    await ctx.answerCallbackQuery(text ? { text } : {});
+  });
+
+  bot.catch((err) => {
+    d.log.error({ err: err.error, update: err.ctx.update.update_id }, "bot handler error");
+  });
+
+  return bot;
+}

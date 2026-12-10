@@ -1,0 +1,14 @@
+# TLS terminates here (automatic Let's Encrypt). Only the webhook and health endpoint are public;
+# /metrics stays internal (scrape it from the Docker network).
+{$BOT_DOMAIN} {
+	encode gzip
+	handle /telegram/webhook {
+		reverse_proxy bot:3000
+	}
+	handle /healthz {
+		reverse_proxy bot:3000
+	}
+	handle {
+		respond "IMAT Quiz Arena" 200
+	}
+}

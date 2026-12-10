@@ -1,0 +1,84 @@
+# Production: separate Compose project with its own Postgres/Redis and CPU/RAM limits (N3),
+# so it can share a foreign VPS with the IMAT website without affecting it.
+#   docker compose -f docker-compose.prod.yml --env-file .env up -d --build
+name: imat-quiz
+services:
+  bot:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://imat:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/imat_quiz
+      REDIS_URL: redis://redis:6379
+      MEDIA_DIR: /data/media
+    volumes: [media:/data/media]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_started }
+    deploy:
+      resources:
+        limits: { cpus: "1.5", memory: 1536M }
+    logging: { driver: json-file, options: { max-size: "20m", max-file: "5" } }
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: imat
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: imat_quiz
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U imat -d imat_quiz"]
+      interval: 10s
+      retries: 10
+    deploy:
+      resources:
+        limits: { cpus: "1.0", memory: 1024M }
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command:
+      ["redis-server", "--appendonly", "yes", "--maxmemory", "256mb", "--maxmemory-policy", "noeviction"]
+    volumes: [redisdata:/data]
+    deploy:
+      resources:
+        limits: { cpus: "0.5", memory: 320M }
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    ports: ["80:80", "443:443"]
+    environment:
+      BOT_DOMAIN: ${BOT_DOMAIN:?set BOT_DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on: [bot]
+  backup:
+    # Daily pg_dump at 03:30 UTC, keeps 14 days.
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+    volumes: [./backups:/backups]
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          now=$$(date -u +%H%M)
+          if [ "$$now" = "0330" ]; then
+            f=/backups/imat_quiz_$$(date -u +%Y%m%d).sql.gz
+            pg_dump -h postgres -U imat imat_quiz | gzip > "$$f" && echo "backup ok $$f"
+            find /backups -name 'imat_quiz_*.sql.gz' -mtime +14 -delete
+            sleep 61
+          fi
+          sleep 30
+        done
+    depends_on:
+      postgres: { condition: service_healthy }
+volumes:
+  pgdata:
+  redisdata:
+  media:
+  caddy_data:
+  caddy_config:
