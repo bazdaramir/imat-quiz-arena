@@ -10,7 +10,8 @@
     "test": "vitest run",
     "test:coverage": "vitest run",
     "db:migrate": "tsx --env-file-if-exists=../../.env src/db/migrate-cli.ts",
-    "db:seed": "tsx --env-file-if-exists=../../.env src/db/seed-cli.ts"
+    "db:seed": "tsx --env-file-if-exists=../../.env src/db/seed-cli.ts",
+    "demo:admin": "tsx scripts/demo-admin.ts"
   },
   "dependencies": {
     "@grammyjs/auto-retry": "^2.0.2",

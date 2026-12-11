@@ -50,3 +50,15 @@ describe("HarfBuzz shaping", () => {
     expect(shapeRun("سلام", 32, 45, 10, "#000", true).width).toBeGreaterThanOrEqual(run.width);
   });
 });
+
+describe("reencodeImage", () => {
+  it("re-encodes and downsizes uploads, dropping trailing data", async () => {
+    const { reencodeImage, renderResultsCard } = await import("../src/index.ts");
+    const src = (await renderResultsCard({ subtitle: "x", rows: [] })).png;
+    const withJunk = Buffer.concat([src, Buffer.from("<script>alert(1)</script>")]);
+    const out = reencodeImage(withJunk, "image/png", 1080, 1000, 540);
+    expect(out.width).toBe(540);
+    expect(out.png.subarray(0, 8).toString("hex")).toBe("89504e470d0a1a0a");
+    expect(out.png.includes(Buffer.from("<script>"))).toBe(false);
+  });
+});

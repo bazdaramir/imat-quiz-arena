@@ -10,3 +10,4 @@ data/
 .vscode/
 .idea/
 packages/render/__screens__/
+apps/admin/dist/

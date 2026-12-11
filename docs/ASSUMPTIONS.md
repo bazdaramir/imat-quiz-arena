@@ -45,3 +45,17 @@ Append-only, dated. Each entry: decision → why. Revisit with the client via `O
 33. **Assets are stored on local disk** (`MEDIA_DIR`) through an `AssetStore` interface. The S3/R2 implementation will be added when the bucket exists (needs credentials to test); no code outside `assets/store.ts` depends on the backend.
 34. **Admin image imports are not re-encoded** (only type/size checks). Re-encoding (metadata stripping) is required for user uploads in Stage 3.
 35. **Import previews** are stored in `question_imports` (validated writes as JSON) so the commit writes exactly what was previewed; images are stored at preview time (deduplicated by hash) — a discarded preview can leave an unused asset, which is harmless.
+
+## 2026-12-11 — Stage 3 (community contributions + moderation)
+
+36. **Submission wizard is a small in-house state machine**, not `@grammyjs/conversations`: progress lives on the submission row (`payload.step`) and `users.active_submission_id`, so it survives restarts and works with the fake Telegram transport. One active draft per user.
+37. **Notifications use a Postgres-backed queue** (`notifications` table, `FOR UPDATE SKIP LOCKED`) drained every 2 s through the outbound queue, instead of BullMQ — enough for one process; retries with exponential backoff (max 5); 400/403 from Telegram (e.g. user blocked the bot) are not retried.
+38. **Admin login** = `/admin` in the bot DM → one-time link `https://<origin>/admin/#login=<token>` (5 min, hash stored, single use; the token is in the URL fragment so it never reaches logs) → HttpOnly SameSite=Strict session cookie (12 h sliding) + CSRF token header + Origin check on mutations. Staff roles are re-read on every request, so removing a role ends access immediately.
+39. **Staff roles** live in `staff_roles` (multi-role); Stage 1 `admins` rows were migrated (OWNER → SUPER_ADMIN). Bot admin commands (`/import`, `/export`, `/stats`) need SUPER_ADMIN, ADMIN or MODERATOR.
+40. **Nobody can review their own submission**, including Super Admins — enforced in the pure state machine.
+41. **Rejection requires a message to the contributor**; the dashboard prefixes it with a reason from a fixed list. Internal notes are stored separately and never sent.
+42. **Uploaded images are re-encoded to PNG** (metadata and trailing data dropped, max 2000 px) and stay `PENDING` until approval.
+43. **Approval publishes immediately** (status PUBLISHED, tag `community`, author credit, link to the submission) and pays +50 XP through the idempotent XP ledger.
+44. **Minimum activity before submitting** is not enforced yet (Solo Practice does not exist); daily/open limits and the rejection cooldown are. Draft expiry (30 days) is a setting but no clean-up job runs yet.
+45. **Wizard buttons are exempt from the game-button rate limit**; instead preview rendering is throttled to once per 3 s per user.
+46. **The dashboard is a static React build served by the bot** at `/admin` (Caddy proxies `/admin*` and `/api/*`), so no extra server or domain is needed.

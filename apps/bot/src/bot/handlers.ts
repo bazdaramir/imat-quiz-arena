@@ -11,6 +11,9 @@ import type { Repo, TopicRow } from "../repo/types.ts";
 import type { GameRuntime } from "../runtime/game-runtime.ts";
 import { signCallback, verifyCallback } from "../telegram/callback.ts";
 import { displayName } from "../telegram/texts.ts";
+import type { QuestionCardInput } from "@imat/render";
+import { ContributionService } from "../contrib/service.ts";
+import { SubmissionWizard } from "./wizard.ts";
 
 export interface BotDeps {
   token: string;
@@ -29,6 +32,14 @@ export interface BotDeps {
   fetchImage?: (url: string) => Promise<{ bytes: Buffer; contentType: string }>;
   /** Downloads a Telegram file by file_id (injected so tests need no network). */
   downloadFile?: (fileId: string) => Promise<Buffer>;
+  /** Renders a question card PNG for submission previews (worker pool in production). */
+  renderPreview?: (input: QuestionCardInput) => Promise<Buffer>;
+  /** Contribution logic (created from repo + asset store when omitted). */
+  contrib?: ContributionService;
+  /** Public URL of the admin dashboard, used for /admin login links. */
+  adminUrl?: string;
+  /** Creates a one-time dashboard login link for a staff member (Stage 3). */
+  createLoginLink?: (tgUserId: string) => Promise<string>;
 }
 
 type Ctx = Context & { receivedAt?: number };
@@ -102,6 +113,17 @@ export function createBot(d: BotDeps): Bot<Ctx> {
   const rate = new Map<string, { n: number; since: number }>();
   const pendingImport = new Map<string, number>();
 
+  const assetStore = d.assetStore ?? new LocalAssetStore(d.mediaDir);
+  const contrib = d.contrib ?? new ContributionService({ repo: d.repo, store: assetStore, log: d.log });
+  const wizard = new SubmissionWizard({
+    repo: d.repo,
+    contrib,
+    secret: d.callbackSecret,
+    log: d.log,
+    renderPreview: d.renderPreview ?? (async () => Buffer.alloc(0)),
+    downloadFile: d.downloadFile,
+  });
+
   const isChatAdmin = async (chatId: string, userId: string): Promise<boolean> => {
     const key = `${chatId}:${userId}`;
     const hit = adminCache.get(key);
@@ -113,7 +135,10 @@ export function createBot(d: BotDeps): Bot<Ctx> {
   };
 
   const isBotAdmin = async (userId: string) =>
-    userId === d.ownerTgId || (await d.repo.getAdminRole(userId)) !== null;
+    userId === d.ownerTgId ||
+    (await d.repo.getStaffRoles(userId)).some(
+      (r) => r === "SUPER_ADMIN" || r === "ADMIN" || r === "MODERATOR",
+    );
 
   const groupOf = async (ctx: Ctx): Promise<{ groupId: string; settings: GroupSettings }> => {
     const chat = ctx.chat!;
@@ -158,12 +183,38 @@ export function createBot(d: BotDeps): Bot<Ctx> {
   bot.command("start", async (ctx) => {
     if (ctx.chat.type !== "private") return;
     if (ctx.match === "me") return sendMe(ctx);
+    if (ctx.match === "submit") return wizard.start(ctx);
     await ctx.reply(t("start.welcome"), {
       parse_mode: "HTML",
-      reply_markup: new InlineKeyboard().url(
-        t("start.addToGroup"),
-        `https://t.me/${ctx.me.username}?startgroup=true`,
-      ),
+      reply_markup: wizard
+        .menuKeyboard()
+        .row()
+        .url(t("start.addToGroup"), `https://t.me/${ctx.me.username}?startgroup=true`),
+    });
+  });
+
+  bot.command("submit", async (ctx) => {
+    if (ctx.chat.type !== "private") {
+      return ctx.reply(t("submit.dmOnly", { link: `https://t.me/${ctx.me.username}?start=submit` }), {
+        link_preview_options: { is_disabled: true },
+      });
+    }
+    await wizard.start(ctx);
+  });
+  bot.command("mysubmissions", async (ctx) => {
+    if (ctx.chat.type === "private") await wizard.mine(ctx);
+  });
+  bot.command("guide", (ctx) => wizard.guide(ctx));
+
+  bot.command("admin", async (ctx) => {
+    if (ctx.chat.type !== "private") return ctx.reply(t("dm.only"));
+    const uid = String(ctx.from!.id);
+    const roles = await d.repo.getStaffRoles(uid);
+    if (!roles.length || !d.createLoginLink) return ctx.reply(t("admin.only"));
+    const link = await d.createLoginLink(uid);
+    await ctx.reply(t("admin.loginLink", { link }), {
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
     });
   });
 
@@ -264,8 +315,6 @@ export function createBot(d: BotDeps): Bot<Ctx> {
     await ctx.reply(t("stats.text", { ...s, active: d.runtime.activeCount }), { parse_mode: "HTML" });
   });
 
-  const assetStore = d.assetStore ?? new LocalAssetStore(d.mediaDir);
-
   const runImport = async (ctx: Ctx, fileId: string, fileName: string) => {
     if (!d.downloadFile) return;
     try {
@@ -320,6 +369,22 @@ export function createBot(d: BotDeps): Bot<Ctx> {
     });
   });
 
+  // Submission wizard input (after all commands, so /commands still work mid-wizard).
+  bot.on("message:photo", async (ctx, next) => {
+    if (ctx.chat.type !== "private") return next();
+    const largest = ctx.message.photo[ctx.message.photo.length - 1]!;
+    if (!(await wizard.onImage(ctx, largest.file_id))) await next();
+  });
+
+  bot.on("message:document", async (ctx, next) => {
+    if (ctx.chat.type !== "private") return next();
+    const mime = ctx.message.document.mime_type ?? "";
+    if ((mime === "image/png" || mime === "image/jpeg") && !ctx.message.caption?.startsWith("/import")) {
+      if (await wizard.onImage(ctx, ctx.message.document.file_id)) return;
+    }
+    await next();
+  });
+
   bot.on("message:document", async (ctx) => {
     if (ctx.chat.type !== "private") return;
     const uid = String(ctx.from.id);
@@ -340,17 +405,28 @@ export function createBot(d: BotDeps): Bot<Ctx> {
       return ctx.answerCallbackQuery({ text: t("toast.badButton") });
     }
     const uid = String(ctx.from.id);
+    // Rate limit game buttons (answer spam / bots). Wizard and import buttons are DM-only and paced by the
+    // conversation itself.
     const r = rate.get(uid);
-    if (r && receivedAt - r.since < 3_000) {
+    const isGameButton = data.kind !== "w" && data.kind !== "m" && data.kind !== "x";
+    if (isGameButton && r && receivedAt - r.since < 3_000) {
       r.n++;
       if (r.n > 8) {
         d.metrics.inc("callbacks_rate_limited_total");
         return ctx.answerCallbackQuery({ text: t("toast.slowDown") });
       }
-    } else rate.set(uid, { n: 1, since: receivedAt });
+    } else if (isGameButton) rate.set(uid, { n: 1, since: receivedAt });
     if (rate.size > 50_000) rate.clear();
 
     const chatId = String(chat.id);
+    if (data.kind === "w") {
+      if (chat.type !== "private") return ctx.answerCallbackQuery({ text: t("toast.badButton") });
+      // Answer first: rendering a preview can take a moment.
+      await ctx.answerCallbackQuery().catch(() => undefined);
+      const toast = await wizard.onCallback(ctx, data.action, data.arg);
+      if (toast) await ctx.reply(toast);
+      return;
+    }
     if (data.kind === "m" || data.kind === "x") {
       if (chat.type !== "private" || !(await isBotAdmin(uid)))
         return ctx.answerCallbackQuery({ text: t("admin.only") });
@@ -383,6 +459,11 @@ export function createBot(d: BotDeps): Bot<Ctx> {
       () => groupOf(ctx),
     );
     await ctx.answerCallbackQuery(text ? { text } : {});
+  });
+
+  bot.on("message:text", async (ctx) => {
+    if (ctx.chat.type !== "private" || ctx.message.text.startsWith("/")) return;
+    await wizard.onText(ctx, ctx.message.text);
   });
 
   bot.catch((err) => {

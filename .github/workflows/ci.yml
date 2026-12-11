@@ -35,6 +35,8 @@ jobs:
       - run: pnpm lint
       - run: pnpm format:check
       - run: pnpm typecheck
+      - name: Build admin dashboard
+        run: pnpm --filter @imat/admin build
       - name: Engine tests with coverage (≥ 90% branches)
         run: pnpm --filter @imat/core test:coverage
       - name: All tests (render snapshots, integration, Postgres + Redis e2e)

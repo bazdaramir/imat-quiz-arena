@@ -63,5 +63,20 @@ export const DEFAULT_GLOBAL_SETTINGS = {
     resumeWindowSec: 120,
   },
   prizes: { minRatedGames: 30, minAccountAgeDays: 7, requireManualApproval: true },
+  contributions: {
+    /** Pending + under review + needs revision. */
+    maxOpenPerUser: 10,
+    maxSubmissionsPerDay: 5,
+    /** Cooldown when a user collects many rejections with a low approval rate. */
+    rejectionCooldown: { windowDays: 30, minRejections: 5, maxApprovalRate: 0.2, cooldownDays: 7 },
+    draftExpiryDays: 30,
+    duplicateWarnSimilarity: 0.6,
+    duplicateBlockSimilarity: 0.95,
+    maxImageBytes: 2 * 1024 * 1024,
+    termsVersion: 1,
+  },
+  rewards: {
+    approvedQuestionXp: 50,
+  },
 } as const;
 export type GlobalSettings = typeof DEFAULT_GLOBAL_SETTINGS;

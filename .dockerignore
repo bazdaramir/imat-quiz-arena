@@ -5,3 +5,4 @@ coverage
 data
 .env
 **/__screens__
+**/dist

@@ -1,5 +1,5 @@
-import type { GameSettings, QuestionCandidate } from "@imat/core";
-import type { GroupSettings } from "@imat/shared";
+import type { GameSettings, QuestionCandidate, SubmissionStatus } from "@imat/core";
+import type { GroupSettings, StaffRole } from "@imat/shared";
 
 export interface TgUserInfo {
   tgUserId: string;
@@ -63,6 +63,10 @@ export interface QuestionWrite {
   textNormalized: string;
   contentHash: string;
   changeNote: string | null;
+  /** Contributor credited as author (user submissions). */
+  authorTg?: string | null;
+  /** Submission this question was published from (also links the submission back). */
+  submissionId?: string | null;
 }
 
 export interface QuestionWriteResult {
@@ -147,6 +151,93 @@ export interface XpUpdate {
   prevLevel: number;
 }
 
+/** What a contributor submitted (and moderators may edit). Wizard progress lives here too. */
+export interface SubmissionPayload {
+  topicId: string | null;
+  difficulty: number | null;
+  text: string;
+  options: string[];
+  correctIndex: number | null;
+  explanation: string | null;
+  sourceRef: string | null;
+  imageAssetId: string | null;
+  imageRef: string | null;
+  /** Bot wizard: current step and whether to return to the preview after it. */
+  step?: string;
+  returnToPreview?: boolean;
+}
+
+export interface SubmissionRow {
+  id: string;
+  publicId: string;
+  authorTg: string;
+  authorName: string;
+  authorUsername: string | null;
+  status: SubmissionStatus;
+  payload: SubmissionPayload;
+  revision: number;
+  assigneeTg: string | null;
+  duplicateOf: string[];
+  publishedQuestionPublicId: string | null;
+  createdAt: number;
+  updatedAt: number;
+  submittedAt: number | null;
+  decidedAt: number | null;
+}
+
+export interface SubmissionEventRow {
+  id: string;
+  actorTg: string | null;
+  actorName: string | null;
+  action: string;
+  fromStatus: string | null;
+  toStatus: string | null;
+  publicMessage: string | null;
+  internalNote: string | null;
+  at: number;
+}
+
+export interface SubmissionFilter {
+  statuses?: SubmissionStatus[];
+  authorTg?: string;
+  assigneeTg?: string;
+  limit?: number;
+  /** Pagination: return rows with id < beforeId. */
+  beforeId?: string;
+}
+
+export interface SubmissionPatch {
+  payload?: SubmissionPayload;
+  status?: SubmissionStatus;
+  assigneeTg?: string | null;
+  duplicateOf?: string[];
+  submittedAt?: number;
+  decidedByTg?: string;
+}
+
+export interface ContributorStats {
+  drafts: number;
+  pending: number;
+  approved: number;
+  rejected: number;
+  total: number;
+}
+
+export interface NotificationJob {
+  id: string;
+  tg: string;
+  kind: string;
+  payload: Record<string, unknown>;
+  attempts: number;
+}
+
+export interface SessionRow {
+  tg: string;
+  csrf: string;
+  expiresAt: number;
+  lastSeenAt: number;
+}
+
 export interface UserSummary {
   name: string;
   xp: number;
@@ -178,7 +269,6 @@ export interface Repo {
   ): Promise<{ groupId: string; settings: GroupSettings }>;
   markMemberSeen(groupId: string, tgUserId: string): Promise<void>;
   isBanned(tgUserId: string): Promise<boolean>;
-  getAdminRole(tgUserId: string): Promise<AdminRole | null>;
 
   listTopics(): Promise<TopicRow[]>;
   listCandidates(topicId: string | null): Promise<QuestionCandidate[]>;
@@ -194,6 +284,9 @@ export interface Repo {
   saveQuestions(items: QuestionWrite[], actorTg: string | null): Promise<QuestionWriteResult[]>;
   saveAsset(a: AssetInput): Promise<{ id: string; ref: string }>;
   getAssetsByRef(refs: string[]): Promise<Map<string, { id: string }>>;
+  getAssetById(
+    id: string,
+  ): Promise<{ ref: string; storageKey: string; mime: string; width: number; height: number } | null>;
   createImport(r: Omit<ImportRecord, "id" | "status" | "createdAt">): Promise<string>;
   getImport(id: string): Promise<ImportRecord | null>;
   setImportStatus(id: string, status: "COMMITTED" | "DISCARDED"): Promise<void>;
@@ -246,6 +339,77 @@ export interface Repo {
   addQuestionStats(
     rows: { questionId: string; shown: number; correct: number; totalMs: number }[],
   ): Promise<void>;
+
+  // ── Stage 3: staff, submissions, sessions, notifications, XP ledger ──
+  getStaffRoles(tgUserId: string): Promise<StaffRole[]>;
+  setStaffRoles(tgUserId: string, roles: StaffRole[], grantedByTg: string | null): Promise<void>;
+  isRestricted(tgUserId: string): Promise<boolean>;
+  hasAcceptedContributionTerms(tgUserId: string): Promise<boolean>;
+  acceptContributionTerms(tgUserId: string): Promise<void>;
+  getActiveSubmission(tgUserId: string): Promise<string | null>;
+  setActiveSubmission(tgUserId: string, submissionId: string | null): Promise<void>;
+  createSubmission(authorTg: string, payload: SubmissionPayload): Promise<SubmissionRow>;
+  getSubmission(idOrPublicId: string): Promise<SubmissionRow | null>;
+  listSubmissions(filter: SubmissionFilter): Promise<SubmissionRow[]>;
+  /** Optimistic update: returns null when `expected` no longer matches. Payload changes bump the revision. */
+  updateSubmission(
+    id: string,
+    patch: SubmissionPatch,
+    expected: { status?: SubmissionStatus; revision?: number },
+  ): Promise<SubmissionRow | null>;
+  addSubmissionEvent(e: {
+    submissionId: string;
+    actorTg: string | null;
+    action: string;
+    fromStatus: string | null;
+    toStatus: string | null;
+    publicMessage?: string | null;
+    internalNote?: string | null;
+    diff?: unknown;
+  }): Promise<void>;
+  listSubmissionEvents(submissionId: string): Promise<SubmissionEventRow[]>;
+  countSubmissions(
+    authorTg: string,
+    opts: { statuses?: SubmissionStatus[]; submittedSinceMs?: number; decidedSinceMs?: number },
+  ): Promise<number>;
+  contributorStats(tgUserId: string): Promise<ContributorStats>;
+  setAssetStatus(assetId: string, status: "PENDING" | "CLEAN" | "REJECTED"): Promise<void>;
+
+  createLoginToken(tgUserId: string, tokenHash: string, expiresAt: number): Promise<void>;
+  /** Marks the token used and returns its user, or null if unknown/expired/used. */
+  consumeLoginToken(tokenHash: string, now: number): Promise<string | null>;
+  createSession(s: {
+    idHash: string;
+    tg: string;
+    csrf: string;
+    expiresAt: number;
+    userAgent: string | null;
+  }): Promise<void>;
+  getSession(idHash: string): Promise<SessionRow | null>;
+  touchSession(idHash: string, expiresAt: number): Promise<void>;
+  deleteSession(idHash: string): Promise<void>;
+  deleteUserSessions(tgUserId: string): Promise<void>;
+
+  enqueueNotification(
+    tgUserId: string,
+    kind: string,
+    payload: Record<string, unknown>,
+    sendAfter?: number,
+  ): Promise<void>;
+  claimNotifications(limit: number, now: number): Promise<NotificationJob[]>;
+  completeNotification(
+    id: string,
+    result: { ok: true } | { ok: false; error: string; retryAt: number | null },
+  ): Promise<void>;
+
+  /** Pays XP once per (user, reason, source). Returns whether it was paid and the new totals. */
+  awardXp(
+    tgUserId: string,
+    amount: number,
+    reason: string,
+    source: { type: string; id: string },
+    levelFor: (xp: number) => number,
+  ): Promise<{ awarded: boolean; xp: number; level: number; prevLevel: number }>;
 
   getUserSummary(tgUserId: string): Promise<UserSummary | null>;
   getStats(): Promise<BotStats>;

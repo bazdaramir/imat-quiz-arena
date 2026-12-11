@@ -12,6 +12,10 @@ import { PgRepo } from "./repo/pg.ts";
 import { RenderPool } from "@imat/render";
 import { LocalAssetStore } from "./assets/store.ts";
 import { CardService, poolRenderer } from "./runtime/cards.ts";
+import { fileURLToPath } from "node:url";
+import { loginLinkFactory } from "./api/admin.ts";
+import { NotificationSender } from "./contrib/notifications.ts";
+import { ContributionService } from "./contrib/service.ts";
 import { GameRuntime } from "./runtime/game-runtime.ts";
 import { RedisSnapshotStore } from "./state/snapshot.ts";
 import { OutboundQueue } from "./telegram/outbound-queue.ts";
@@ -33,6 +37,12 @@ const renderPool = new RenderPool({ size: config.RENDER_THREADS, timeoutMs: conf
 await renderPool.warmup();
 const queue = new OutboundQueue(undefined, metrics);
 const cards = new CardService(repo, poolRenderer(renderPool), log, metrics);
+const renderPreview = async (input: Parameters<typeof renderPool.renderQuestion>[0]) =>
+  (await renderPool.renderQuestion(input)).png;
+const contrib = new ContributionService({ repo, store: assetStore, log });
+const adminOrigin =
+  config.ADMIN_ORIGIN ??
+  (config.WEBHOOK_URL ? new URL(config.WEBHOOK_URL).origin : `http://localhost:${config.PORT}`);
 
 // eslint-disable-next-line prefer-const
 let runtime: GameRuntime;
@@ -49,6 +59,9 @@ const bot = createBot({
   defaultTz: config.DEFAULT_TZ,
   mediaDir: config.MEDIA_DIR,
   assetStore,
+  contrib,
+  renderPreview,
+  createLoginLink: loginLinkFactory(repo, adminOrigin),
   downloadFile: async (fileId) => {
     const file = await bot.api.getFile(fileId);
     const res = await fetch(`https://api.telegram.org/file/bot${config.BOT_TOKEN}/${file.file_path}`);
@@ -83,6 +96,9 @@ await bot.api.setMyCommands([
   { command: "quiz", description: "Start a quiz lobby: /quiz [count] [topic]" },
   { command: "cancel", description: "Cancel the running game (starter/admin)" },
   { command: "me", description: "Your stats" },
+  { command: "submit", description: "Suggest a question" },
+  { command: "mysubmissions", description: "Your suggested questions" },
+  { command: "guide", description: "How to format formulas" },
   { command: "settings", description: "Group settings (admins)" },
   { command: "help", description: "How to play" },
   { command: "privacy", description: "What data we store" },
@@ -103,6 +119,15 @@ const server = createServer({
       () => false,
     ),
   }),
+  admin: {
+    repo,
+    contrib,
+    log,
+    renderPreview,
+    publicOrigin: adminOrigin,
+    cookieSecure: adminOrigin.startsWith("https://"),
+    staticDir: fileURLToPath(new URL("../../admin/dist/", import.meta.url)),
+  },
   gauges: () => ({
     active_games: runtime.activeCount,
     render_queue: renderPool.queueLength,
@@ -111,6 +136,16 @@ const server = createServer({
   }),
 });
 await server.listen({ host: "0.0.0.0", port: config.PORT });
+
+const notifications = new NotificationSender({
+  repo,
+  api: bot.api,
+  queue,
+  secret: config.CALLBACK_HMAC_SECRET,
+  log,
+  metrics,
+});
+notifications.start();
 
 if (config.WEBHOOK_URL) {
   await bot.api.setWebhook(`${config.WEBHOOK_URL.replace(/\/$/, "")}${WEBHOOK_PATH}`, {
@@ -130,6 +165,7 @@ if (config.WEBHOOK_URL) {
 const shutdown = async (signal: string) => {
   log.info({ signal }, "shutting down");
   await bot.stop().catch(() => undefined);
+  notifications.stop();
   await runtime.idle();
   await server.close();
   await renderPool.close();

@@ -1,6 +1,6 @@
 # Admin dashboard — features, roles and permissions
 
-Date: 2026-12-11. Status: [Planned]. Stack: React + Vite SPA served by Caddy, talking to `/api/v1` (ARCHITECTURE-V2.md). Design follows the Exam Abad website: warm near-black/cream themes, gold accent, Inter, rounded cards, light and dark mode, RTL-aware (`dir="auto"` on user content, logical CSS properties).
+Date: 2026-12-11. **Status: Stage 3 slice built** — login via Telegram one-time link, sessions, RBAC, Moderation Center (§2.3: queue tabs, review screen with card previews, edit, claim/release, request revision, approve, reject with reason, notes, similar questions, contributor stats, history), light/dark theme, mobile layout. Everything else below is Stage 4. Stack: React + Vite SPA served by Caddy, talking to `/api/v1` (ARCHITECTURE-V2.md). Design follows the Exam Abad website: warm near-black/cream themes, gold accent, Inter, rounded cards, light and dark mode, RTL-aware (`dir="auto"` on user content, logical CSS properties).
 
 ## 1. Navigation
 

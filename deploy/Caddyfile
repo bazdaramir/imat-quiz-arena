@@ -1,4 +1,5 @@
-# TLS terminates here (automatic Let's Encrypt). Only the webhook and health endpoint are public;
+# TLS terminates here (automatic Let's Encrypt). Public: webhook, health, admin dashboard + API (login via
+# one-time Telegram links);
 # /metrics stays internal (scrape it from the Docker network).
 {$BOT_DOMAIN} {
 	encode gzip
@@ -6,6 +7,13 @@
 		reverse_proxy bot:3000
 	}
 	handle /healthz {
+		reverse_proxy bot:3000
+	}
+	# Admin dashboard (static, served by the bot) and its API
+	handle /admin* {
+		reverse_proxy bot:3000
+	}
+	handle /api/* {
 		reverse_proxy bot:3000
 	}
 	handle {

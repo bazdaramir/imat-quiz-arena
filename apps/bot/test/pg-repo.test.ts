@@ -47,7 +47,7 @@ describe.skipIf(!url)("PgRepo (real Postgres)", () => {
     await pool.query(
       `UPDATE questions q SET current_version_id = v.id FROM question_versions v WHERE v.question_id = q.id`,
     );
-    expect(await runMigrations(pool)).toEqual(["0002_question_bank_v2.sql"]);
+    expect(await runMigrations(pool)).toEqual(["0002_question_bank_v2.sql", "0003_contributions.sql"]);
     expect(await runMigrations(pool)).toEqual([]);
     await seed(pool, "777");
     await seed(pool, "777");
@@ -59,7 +59,7 @@ describe.skipIf(!url)("PgRepo (real Postgres)", () => {
     expect(topics.find((t) => t.path === "biology.genetics.mendelian")!.label).toBe(
       "Genetics › Mendelian Inheritance",
     );
-    expect(await repo.getAdminRole("777")).toBe("OWNER");
+    expect(await repo.getStaffRoles("777")).toEqual(["SUPER_ADMIN"]);
     const { rows } = await pool.query("SELECT count(*)::int AS n FROM settings");
     expect(rows[0].n).toBeGreaterThan(3);
   });
@@ -233,5 +233,115 @@ describe.skipIf(!url)("PgRepo (real Postgres)", () => {
     expect(await repo.getStats()).toMatchObject({ users: 3, groups: 1, games: 1, finished: 1 });
     await repo.deleteAnswers(gameId, 0);
     expect(await repo.isBanned("1")).toBe(false);
+  });
+});
+
+describe.skipIf(!url)("Stage 3 on real Postgres: submissions, sessions, notifications, XP ledger", () => {
+  const { db, pool } = createDb(url ?? "postgres://invalid");
+  const store = new MemoryAssetStore();
+  const repo = new PgRepo(db, store);
+  afterAll(() => pool.end());
+
+  it("runs the submission lifecycle with optimistic updates, events and publishing", async () => {
+    const { ContributionService, EMPTY_PAYLOAD } = await import("../src/contrib/service.ts");
+    const { silentLogger } = await import("../src/logger.ts");
+    const contrib = new ContributionService({ repo, store, log: silentLogger });
+    await repo.upsertUser({ tgUserId: "501", firstName: "Author", username: "author501" });
+    await repo.upsertUser({ tgUserId: "502", firstName: "Mod" });
+    await repo.setStaffRoles("502", ["MODERATOR"], "777");
+    expect(await repo.getStaffRoles("502")).toEqual(["MODERATOR"]);
+    expect(await repo.getStaffRoles("777")).toEqual(["SUPER_ADMIN"]); // migrated from admins + seed
+
+    expect(await repo.hasAcceptedContributionTerms("501")).toBe(false);
+    await repo.acceptContributionTerms("501");
+    expect(await repo.hasAcceptedContributionTerms("501")).toBe(true);
+
+    const topic = (await repo.listTopics()).find((t) => t.path === "physics.mechanics")!;
+    const sub = await repo.createSubmission("501", {
+      ...EMPTY_PAYLOAD,
+      topicId: topic.id,
+      text: "What is the SI unit of momentum?",
+      options: ["kg m/s", "N", "J"],
+      correctIndex: 0,
+    });
+    expect(sub.publicId).toMatch(/^S-[0-9A-Z]{6}$/);
+    await repo.setActiveSubmission("501", sub.id);
+    expect(await repo.getActiveSubmission("501")).toBe(sub.id);
+
+    // Optimistic revision check
+    const u1 = await repo.updateSubmission(
+      sub.id,
+      { payload: { ...sub.payload, difficulty: 2 } },
+      { revision: 0 },
+    );
+    expect(u1!.revision).toBe(1);
+    expect(await repo.updateSubmission(sub.id, { payload: sub.payload }, { revision: 0 })).toBeNull();
+
+    expect((await contrib.act(sub.id, "submit", "501")).ok).toBe(true);
+    expect(await repo.getActiveSubmission("501")).toBeNull();
+    expect(
+      await repo.countSubmissions("501", {
+        statuses: ["PENDING_REVIEW"],
+        submittedSinceMs: Date.now() - 60_000,
+      }),
+    ).toBe(1);
+    expect((await repo.listSubmissions({ statuses: ["PENDING_REVIEW"] })).map((s) => s.publicId)).toContain(
+      sub.publicId,
+    );
+    expect((await contrib.act(sub.id, "claim", "502")).ok).toBe(true);
+    expect((await repo.getSubmission(sub.publicId))!.assigneeTg).toBe("502");
+    const res = await contrib.act(sub.id, "approve", "502", { note: "ok" });
+    expect(res.ok).toBe(true);
+    const done = (await repo.getSubmission(sub.id))!;
+    expect(done.status).toBe("APPROVED");
+    expect(done.decidedAt).not.toBeNull();
+    expect(done.publishedQuestionPublicId).toMatch(/^Q-/);
+    const { rows } = await pool.query(
+      "SELECT q.source, u.tg_user_id::text AS author, q.submission_id::text FROM questions q JOIN users u ON u.id = q.author_user_id WHERE q.public_id = $1",
+      [done.publishedQuestionPublicId],
+    );
+    expect(rows[0]).toEqual({ source: "USER", author: "501", submission_id: sub.id });
+    expect((await repo.listSubmissionEvents(sub.id)).map((e) => e.action)).toEqual([
+      "submit",
+      "claim",
+      "approve",
+    ]);
+    await expect(pool.query("DELETE FROM submission_events")).rejects.toThrow(/append-only/);
+    expect(await repo.contributorStats("501")).toMatchObject({ approved: 1, total: 1 });
+
+    // XP ledger is idempotent
+    const xp = await pool.query("SELECT amount FROM xp_transactions WHERE source_id = $1", [sub.id]);
+    expect(xp.rows).toEqual([{ amount: 50 }]);
+    expect(
+      (await repo.awardXp("501", 50, "CONTRIBUTION_APPROVED", { type: "submission", id: sub.id }, () => 1))
+        .awarded,
+    ).toBe(false);
+
+    // Notifications: claim → complete/retry/fail
+    const jobs = await repo.claimNotifications(10, Date.now());
+    expect(jobs.map((j) => j.kind)).toEqual(["submission_received", "submission_approved"]);
+    expect(await repo.claimNotifications(10, Date.now())).toEqual([]);
+    await repo.completeNotification(jobs[0]!.id, { ok: true });
+    await repo.completeNotification(jobs[1]!.id, { ok: false, error: "timeout", retryAt: Date.now() - 1 });
+    expect((await repo.claimNotifications(10, Date.now())).map((j) => j.attempts)).toEqual([2]);
+  });
+
+  it("stores login tokens and sessions", async () => {
+    await repo.createLoginToken("502", "hash-1", Date.now() + 60_000);
+    expect(await repo.consumeLoginToken("hash-1", Date.now())).toBe("502");
+    expect(await repo.consumeLoginToken("hash-1", Date.now())).toBeNull();
+    await repo.createLoginToken("502", "hash-2", Date.now() - 1);
+    expect(await repo.consumeLoginToken("hash-2", Date.now())).toBeNull();
+    await repo.createSession({
+      idHash: "s1",
+      tg: "502",
+      csrf: "c",
+      expiresAt: Date.now() + 60_000,
+      userAgent: "test",
+    });
+    expect(await repo.getSession("s1")).toMatchObject({ tg: "502", csrf: "c" });
+    await repo.touchSession("s1", Date.now() + 120_000);
+    await repo.deleteUserSessions("502");
+    expect(await repo.getSession("s1")).toBeNull();
   });
 });

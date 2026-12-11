@@ -11,12 +11,15 @@ COPY packages/core/package.json packages/core/
 COPY packages/render/package.json packages/render/
 COPY packages/shared/package.json packages/shared/
 COPY packages/content/package.json packages/content/
+COPY apps/admin/package.json apps/admin/
 RUN pnpm install --frozen-lockfile --prod=false
 
 FROM deps AS app
 COPY tsconfig.base.json ./
 COPY packages packages
 COPY apps/bot apps/bot
+COPY apps/admin apps/admin
+RUN pnpm --filter @imat/admin build
 USER node
 EXPOSE 3000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=40s CMD node -e "fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"

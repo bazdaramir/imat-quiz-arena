@@ -1,13 +1,20 @@
 import { randomInt } from "node:crypto";
-import type { GameSettings, QuestionCandidate } from "@imat/core";
-import { parseGroupSettings } from "@imat/shared";
+import type { GameSettings, QuestionCandidate, SubmissionStatus } from "@imat/core";
+import { parseGroupSettings, type StaffRole } from "@imat/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { LocalAssetStore, type AssetStore } from "../assets/store.ts";
 import type { Db } from "../db/client.ts";
 import * as t from "../db/schema.ts";
 import type {
-  AdminRole,
   BotStats,
+  ContributorStats,
+  NotificationJob,
+  SessionRow,
+  SubmissionEventRow,
+  SubmissionFilter,
+  SubmissionPatch,
+  SubmissionPayload,
+  SubmissionRow,
   DbGameStatus,
   AssetInput,
   AuditEntry,
@@ -89,15 +96,6 @@ export class PgRepo implements Repo {
       .from(t.users)
       .where(eq(t.users.tgUserId, Number(tgUserId)));
     return row?.b ?? false;
-  }
-
-  async getAdminRole(tgUserId: string): Promise<AdminRole | null> {
-    const [row] = await this.db
-      .select({ role: t.admins.role })
-      .from(t.admins)
-      .innerJoin(t.users, eq(t.users.id, t.admins.userId))
-      .where(eq(t.users.tgUserId, Number(tgUserId)));
-    return row?.role ?? null;
   }
 
   async listTopics(): Promise<TopicRow[]> {
@@ -314,9 +312,22 @@ export class PgRepo implements Repo {
               source: it.source,
               sourceRef: it.sourceRef,
               difficulty: it.difficulty,
-              authorUserId: it.source === "USER" ? actor : null,
+              authorUserId: it.authorTg
+                ? ((
+                    await tx
+                      .select({ id: t.users.id })
+                      .from(t.users)
+                      .where(eq(t.users.tgUserId, Number(it.authorTg)))
+                  )[0]?.id ?? null)
+                : null,
+              submissionId: it.submissionId ? Number(it.submissionId) : null,
             })
             .returning({ id: t.questions.id });
+          if (it.submissionId) {
+            await tx.execute(
+              sql`UPDATE submissions SET published_question_id = ${q!.id} WHERE id = ${Number(it.submissionId)}`,
+            );
+          }
           questionId = q!.id;
           created = true;
           await tx.insert(t.questionStats).values({ questionId });
@@ -429,6 +440,22 @@ export class PgRepo implements Repo {
       })
       .returning({ id: t.assets.id, ref: t.assets.ref });
     return { id: String(row!.id), ref: row!.ref };
+  }
+
+  async getAssetById(id: string) {
+    const [a] = await this.db
+      .select({
+        ref: t.assets.ref,
+        storageKey: t.assets.storageKey,
+        mime: t.assets.mime,
+        width: t.assets.width,
+        height: t.assets.height,
+      })
+      .from(t.assets)
+      .where(eq(t.assets.id, Number(id)));
+    return a
+      ? { ref: a.ref, storageKey: a.storageKey, mime: a.mime, width: a.width ?? 800, height: a.height ?? 450 }
+      : null;
   }
 
   async getAssetsByRef(refs: string[]): Promise<Map<string, { id: string }>> {
@@ -721,6 +748,357 @@ export class PgRepo implements Repo {
           shown = question_stats.shown + EXCLUDED.shown,
           correct = question_stats.correct + EXCLUDED.correct`);
     }
+  }
+
+  // ───────────────────────── Stage 3 ─────────────────────────
+
+  async getStaffRoles(tgUserId: string): Promise<StaffRole[]> {
+    const res = await this.db.execute<{ role: StaffRole }>(sql`
+      SELECT sr.role FROM staff_roles sr JOIN users u ON u.id = sr.user_id WHERE u.tg_user_id = ${tgUserId}::bigint ORDER BY sr.role`);
+    return res.rows.map((r) => r.role);
+  }
+
+  async setStaffRoles(tgUserId: string, roles: StaffRole[], grantedByTg: string | null): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`DELETE FROM staff_roles WHERE user_id = ${userIdOf(tgUserId)}`);
+      for (const role of roles) {
+        await tx.execute(sql`
+          INSERT INTO staff_roles (user_id, role, granted_by)
+          VALUES (${userIdOf(tgUserId)}, ${role}, ${grantedByTg ? userIdOf(grantedByTg) : null})`);
+      }
+    });
+  }
+
+  async isRestricted(tgUserId: string): Promise<boolean> {
+    const res = await this.db.execute<{ r: boolean }>(
+      sql`SELECT is_restricted OR is_banned AS r FROM users WHERE tg_user_id = ${tgUserId}::bigint`,
+    );
+    return res.rows[0]?.r ?? false;
+  }
+
+  async hasAcceptedContributionTerms(tgUserId: string): Promise<boolean> {
+    const res = await this.db.execute<{ t: Date | null }>(
+      sql`SELECT contribution_terms_at AS t FROM users WHERE tg_user_id = ${tgUserId}::bigint`,
+    );
+    return !!res.rows[0]?.t;
+  }
+
+  async acceptContributionTerms(tgUserId: string): Promise<void> {
+    await this.db.execute(
+      sql`UPDATE users SET contribution_terms_at = now() WHERE tg_user_id = ${tgUserId}::bigint`,
+    );
+  }
+
+  async getActiveSubmission(tgUserId: string): Promise<string | null> {
+    const res = await this.db.execute<{ id: number | null }>(
+      sql`SELECT active_submission_id AS id FROM users WHERE tg_user_id = ${tgUserId}::bigint`,
+    );
+    const id = res.rows[0]?.id;
+    return id === null || id === undefined ? null : String(id);
+  }
+
+  async setActiveSubmission(tgUserId: string, submissionId: string | null): Promise<void> {
+    await this.db.execute(
+      sql`UPDATE users SET active_submission_id = ${submissionId === null ? null : Number(submissionId)} WHERE tg_user_id = ${tgUserId}::bigint`,
+    );
+  }
+
+  private submissionSelect() {
+    return sql`
+      SELECT s.id, s.public_id, s.status, s.payload, s.revision, s.duplicate_of, s.created_at, s.updated_at, s.submitted_at, s.decided_at,
+             au.tg_user_id AS author_tg, au.first_name AS author_name, au.username AS author_username,
+             asg.tg_user_id AS assignee_tg, q.public_id AS question_public_id
+      FROM submissions s
+      JOIN users au ON au.id = s.user_id
+      LEFT JOIN users asg ON asg.id = s.assigned_to
+      LEFT JOIN questions q ON q.id = s.published_question_id`;
+  }
+
+  private toSubmission(r: Record<string, unknown>): SubmissionRow {
+    const ms = (v: unknown) =>
+      v instanceof Date ? v.getTime() : v === null || v === undefined ? null : new Date(String(v)).getTime();
+    return {
+      id: String(r.id),
+      publicId: String(r.public_id),
+      authorTg: String(r.author_tg),
+      authorName: String(r.author_name ?? ""),
+      authorUsername: (r.author_username as string | null) ?? null,
+      status: r.status as SubmissionRow["status"],
+      payload: r.payload as SubmissionPayload,
+      revision: Number(r.revision),
+      assigneeTg: r.assignee_tg === null || r.assignee_tg === undefined ? null : String(r.assignee_tg),
+      duplicateOf: (r.duplicate_of as string[] | null) ?? [],
+      publishedQuestionPublicId: (r.question_public_id as string | null) ?? null,
+      createdAt: ms(r.created_at)!,
+      updatedAt: ms(r.updated_at)!,
+      submittedAt: ms(r.submitted_at),
+      decidedAt: ms(r.decided_at),
+    };
+  }
+
+  async createSubmission(authorTg: string, payload: SubmissionPayload): Promise<SubmissionRow> {
+    for (let i = 0; i < 10; i++) {
+      const publicId = `S-${randomRef()}`;
+      const res = await this.db.execute<{ id: number }>(sql`
+        INSERT INTO submissions (public_id, user_id, payload) VALUES (${publicId}, ${userIdOf(authorTg)}, ${JSON.stringify(payload)}::jsonb)
+        ON CONFLICT (public_id) DO NOTHING RETURNING id`);
+      if (res.rows[0]) return (await this.getSubmission(String(res.rows[0].id)))!;
+    }
+    throw new Error("could not allocate a submission id");
+  }
+
+  async getSubmission(idOrPublicId: string): Promise<SubmissionRow | null> {
+    const cond = /^\d+$/.test(idOrPublicId)
+      ? sql`s.id = ${Number(idOrPublicId)}`
+      : sql`s.public_id = ${idOrPublicId}`;
+    const res = await this.db.execute(sql`${this.submissionSelect()} WHERE ${cond}`);
+    return res.rows[0] ? this.toSubmission(res.rows[0]) : null;
+  }
+
+  async listSubmissions(f: SubmissionFilter): Promise<SubmissionRow[]> {
+    const res = await this.db.execute(sql`${this.submissionSelect()}
+      WHERE TRUE
+        ${f.statuses?.length ? sql`AND s.status = ANY(${`{${f.statuses.join(",")}}`}::text[])` : sql``}
+        ${f.authorTg ? sql`AND au.tg_user_id = ${f.authorTg}::bigint` : sql``}
+        ${f.assigneeTg ? sql`AND asg.tg_user_id = ${f.assigneeTg}::bigint` : sql``}
+        ${f.beforeId ? sql`AND s.id < ${Number(f.beforeId)}` : sql``}
+      ORDER BY ${f.authorTg ? sql`s.updated_at DESC, s.id DESC` : sql`coalesce(s.submitted_at, s.created_at) ASC, s.id ASC`}
+      LIMIT ${Math.min(f.limit ?? 50, 200)}`);
+    return res.rows.map((r) => this.toSubmission(r));
+  }
+
+  async updateSubmission(
+    id: string,
+    patch: SubmissionPatch,
+    expected: { status?: SubmissionStatus; revision?: number },
+  ): Promise<SubmissionRow | null> {
+    const sets = [sql`updated_at = now()`];
+    if (patch.payload)
+      sets.push(sql`payload = ${JSON.stringify(patch.payload)}::jsonb`, sql`revision = revision + 1`);
+    if (patch.status) sets.push(sql`status = ${patch.status}`);
+    if (patch.assigneeTg !== undefined)
+      sets.push(sql`assigned_to = ${patch.assigneeTg === null ? null : userIdOf(patch.assigneeTg)}`);
+    if (patch.duplicateOf) sets.push(sql`duplicate_of = ${`{${patch.duplicateOf.join(",")}}`}::text[]`);
+    if (patch.submittedAt !== undefined) sets.push(sql`submitted_at = ${new Date(patch.submittedAt)}`);
+    if (patch.decidedByTg)
+      sets.push(sql`decided_at = now()`, sql`decided_by = ${userIdOf(patch.decidedByTg)}`);
+    const res = await this.db.execute<{ id: number }>(sql`
+      UPDATE submissions SET ${sql.join(sets, sql`, `)}
+      WHERE id = ${Number(id)}
+        ${expected.status ? sql`AND status = ${expected.status}` : sql``}
+        ${expected.revision !== undefined ? sql`AND revision = ${expected.revision}` : sql``}
+      RETURNING id`);
+    return res.rows[0] ? this.getSubmission(id) : null;
+  }
+
+  async addSubmissionEvent(e: {
+    submissionId: string;
+    actorTg: string | null;
+    action: string;
+    fromStatus: string | null;
+    toStatus: string | null;
+    publicMessage?: string | null;
+    internalNote?: string | null;
+    diff?: unknown;
+  }): Promise<void> {
+    await this.db.execute(sql`
+      INSERT INTO submission_events (submission_id, actor_user_id, action, from_status, to_status, public_message, internal_note, diff)
+      VALUES (${Number(e.submissionId)}, ${e.actorTg ? userIdOf(e.actorTg) : null}, ${e.action}, ${e.fromStatus}, ${e.toStatus},
+              ${e.publicMessage ?? null}, ${e.internalNote ?? null}, ${e.diff === undefined ? null : JSON.stringify(e.diff)}::jsonb)`);
+  }
+
+  async listSubmissionEvents(submissionId: string): Promise<SubmissionEventRow[]> {
+    const res = await this.db.execute<{
+      id: number;
+      tg: number | null;
+      name: string | null;
+      action: string;
+      from_status: string | null;
+      to_status: string | null;
+      public_message: string | null;
+      internal_note: string | null;
+      at: Date;
+    }>(sql`
+      SELECT e.id, u.tg_user_id AS tg, u.first_name AS name, e.action, e.from_status, e.to_status, e.public_message, e.internal_note, e.at
+      FROM submission_events e LEFT JOIN users u ON u.id = e.actor_user_id
+      WHERE e.submission_id = ${Number(submissionId)} ORDER BY e.id`);
+    return res.rows.map((r) => ({
+      id: String(r.id),
+      actorTg: r.tg === null ? null : String(r.tg),
+      actorName: r.name,
+      action: r.action,
+      fromStatus: r.from_status,
+      toStatus: r.to_status,
+      publicMessage: r.public_message,
+      internalNote: r.internal_note,
+      at: new Date(r.at).getTime(),
+    }));
+  }
+
+  async countSubmissions(
+    authorTg: string,
+    opts: { statuses?: SubmissionStatus[]; submittedSinceMs?: number; decidedSinceMs?: number },
+  ): Promise<number> {
+    const res = await this.db.execute<{ n: number }>(sql`
+      SELECT count(*)::int AS n FROM submissions s JOIN users u ON u.id = s.user_id
+      WHERE u.tg_user_id = ${authorTg}::bigint
+        ${opts.statuses?.length ? sql`AND s.status = ANY(${`{${opts.statuses.join(",")}}`}::text[])` : sql``}
+        ${opts.submittedSinceMs !== undefined ? sql`AND s.submitted_at >= ${new Date(opts.submittedSinceMs)}` : sql``}
+        ${opts.decidedSinceMs !== undefined ? sql`AND s.decided_at >= ${new Date(opts.decidedSinceMs)}` : sql``}`);
+    return res.rows[0]?.n ?? 0;
+  }
+
+  async contributorStats(tgUserId: string): Promise<ContributorStats> {
+    const res = await this.db.execute<{ status: string; n: number }>(sql`
+      SELECT s.status, count(*)::int AS n FROM submissions s JOIN users u ON u.id = s.user_id
+      WHERE u.tg_user_id = ${tgUserId}::bigint GROUP BY s.status`);
+    const by = Object.fromEntries(res.rows.map((r) => [r.status, r.n])) as Record<string, number>;
+    return {
+      drafts: by.DRAFT ?? 0,
+      pending: (by.PENDING_REVIEW ?? 0) + (by.UNDER_REVIEW ?? 0) + (by.NEEDS_REVISION ?? 0),
+      approved: by.APPROVED ?? 0,
+      rejected: by.REJECTED ?? 0,
+      total: res.rows.reduce((s, r) => s + r.n, 0),
+    };
+  }
+
+  async setAssetStatus(assetId: string, status: "PENDING" | "CLEAN" | "REJECTED"): Promise<void> {
+    await this.db
+      .update(t.assets)
+      .set({ status })
+      .where(eq(t.assets.id, Number(assetId)));
+  }
+
+  async createLoginToken(tgUserId: string, tokenHash: string, expiresAt: number): Promise<void> {
+    await this.db.execute(sql`
+      INSERT INTO login_tokens (token_hash, user_id, expires_at) VALUES (${tokenHash}, ${userIdOf(tgUserId)}, ${new Date(expiresAt)})`);
+  }
+
+  async consumeLoginToken(tokenHash: string, now: number): Promise<string | null> {
+    const res = await this.db.execute<{ tg: number }>(sql`
+      UPDATE login_tokens lt SET used_at = ${new Date(now)}
+      FROM users u
+      WHERE lt.token_hash = ${tokenHash} AND lt.used_at IS NULL AND lt.expires_at > ${new Date(now)} AND u.id = lt.user_id
+      RETURNING u.tg_user_id AS tg`);
+    return res.rows[0] ? String(res.rows[0].tg) : null;
+  }
+
+  async createSession(s: {
+    idHash: string;
+    tg: string;
+    csrf: string;
+    expiresAt: number;
+    userAgent: string | null;
+  }): Promise<void> {
+    await this.db.execute(sql`
+      INSERT INTO sessions (id_hash, user_id, csrf_token, expires_at, user_agent)
+      VALUES (${s.idHash}, ${userIdOf(s.tg)}, ${s.csrf}, ${new Date(s.expiresAt)}, ${s.userAgent})`);
+  }
+
+  async getSession(idHash: string): Promise<SessionRow | null> {
+    const res = await this.db.execute<{ tg: number; csrf: string; expires_at: Date; last_seen_at: Date }>(sql`
+      SELECT u.tg_user_id AS tg, s.csrf_token AS csrf, s.expires_at, s.last_seen_at
+      FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.id_hash = ${idHash}`);
+    const r = res.rows[0];
+    return r
+      ? {
+          tg: String(r.tg),
+          csrf: r.csrf,
+          expiresAt: new Date(r.expires_at).getTime(),
+          lastSeenAt: new Date(r.last_seen_at).getTime(),
+        }
+      : null;
+  }
+
+  async touchSession(idHash: string, expiresAt: number): Promise<void> {
+    await this.db.execute(
+      sql`UPDATE sessions SET last_seen_at = now(), expires_at = ${new Date(expiresAt)} WHERE id_hash = ${idHash}`,
+    );
+  }
+
+  async deleteSession(idHash: string): Promise<void> {
+    await this.db.execute(sql`DELETE FROM sessions WHERE id_hash = ${idHash}`);
+  }
+
+  async deleteUserSessions(tgUserId: string): Promise<void> {
+    await this.db.execute(sql`DELETE FROM sessions WHERE user_id = ${userIdOf(tgUserId)}`);
+  }
+
+  async enqueueNotification(
+    tgUserId: string,
+    kind: string,
+    payload: Record<string, unknown>,
+    sendAfter?: number,
+  ): Promise<void> {
+    await this.db.execute(sql`
+      INSERT INTO notifications (user_id, kind, payload, send_after)
+      VALUES (${userIdOf(tgUserId)}, ${kind}, ${JSON.stringify(payload)}::jsonb, ${new Date(sendAfter ?? Date.now())})`);
+  }
+
+  async claimNotifications(limit: number, now: number): Promise<NotificationJob[]> {
+    const res = await this.db.execute<{
+      id: number;
+      tg: number;
+      kind: string;
+      payload: Record<string, unknown>;
+      attempts: number;
+    }>(sql`
+      UPDATE notifications n SET status = 'SENDING', attempts = n.attempts + 1
+      FROM users u
+      WHERE n.id IN (
+        SELECT id FROM notifications WHERE status = 'PENDING' AND send_after <= ${new Date(now)}
+        ORDER BY send_after, id LIMIT ${limit} FOR UPDATE SKIP LOCKED
+      ) AND u.id = n.user_id
+      RETURNING n.id, u.tg_user_id AS tg, n.kind, n.payload, n.attempts`);
+    return res.rows.map((r) => ({
+      id: String(r.id),
+      tg: String(r.tg),
+      kind: r.kind,
+      payload: r.payload,
+      attempts: r.attempts,
+    }));
+  }
+
+  async completeNotification(
+    id: string,
+    result: { ok: true } | { ok: false; error: string; retryAt: number | null },
+  ): Promise<void> {
+    if (result.ok) {
+      await this.db.execute(
+        sql`UPDATE notifications SET status = 'SENT', sent_at = now(), last_error = NULL WHERE id = ${Number(id)}`,
+      );
+    } else if (result.retryAt !== null) {
+      await this.db.execute(
+        sql`UPDATE notifications SET status = 'PENDING', send_after = ${new Date(result.retryAt)}, last_error = ${result.error} WHERE id = ${Number(id)}`,
+      );
+    } else {
+      await this.db.execute(
+        sql`UPDATE notifications SET status = 'FAILED', last_error = ${result.error} WHERE id = ${Number(id)}`,
+      );
+    }
+  }
+
+  async awardXp(
+    tgUserId: string,
+    amount: number,
+    reason: string,
+    source: { type: string; id: string },
+    levelFor: (xp: number) => number,
+  ): Promise<{ awarded: boolean; xp: number; level: number; prevLevel: number }> {
+    return this.db.transaction(async (tx) => {
+      const ins = await tx.execute(sql`
+        INSERT INTO xp_transactions (user_id, amount, reason, source_type, source_id)
+        VALUES (${userIdOf(tgUserId)}, ${amount}, ${reason}, ${source.type}, ${source.id})
+        ON CONFLICT (user_id, reason, source_type, source_id) DO NOTHING`);
+      const awarded = (ins.rowCount ?? 0) > 0;
+      const cur = await tx.execute<{ xp: number; level: number }>(sql`
+        UPDATE users SET xp = xp + ${awarded ? amount : 0} WHERE tg_user_id = ${tgUserId}::bigint RETURNING xp, level`);
+      const row = cur.rows[0] ?? { xp: 0, level: 1 };
+      const level = levelFor(row.xp);
+      if (level !== row.level)
+        await tx.execute(sql`UPDATE users SET level = ${level} WHERE tg_user_id = ${tgUserId}::bigint`);
+      return { awarded, xp: row.xp, level, prevLevel: row.level };
+    });
   }
 
   async getUserSummary(tgUserId: string): Promise<UserSummary | null> {

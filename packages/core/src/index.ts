@@ -5,3 +5,4 @@ export * from "./xp.ts";
 export * from "./selection.ts";
 export * from "./rng.ts";
 export * from "./engine.ts";
+export * from "./submission.ts";

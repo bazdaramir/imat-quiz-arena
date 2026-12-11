@@ -266,6 +266,7 @@ export class GameRuntime {
     isChatAdmin: () => Promise<boolean>,
     groupLookup: () => Promise<{ groupId: string; settings: GroupSettings }>,
   ): Promise<string> {
+    if (data.kind === "w") return t("toast.badButton");
     const live = this.findByShort(data.shortId);
     if (data.kind === "p") return this.playAgain(data.shortId, user, chatId, groupLookup);
     if (!live || live.state.chatId !== chatId) return t("toast.gameOver");

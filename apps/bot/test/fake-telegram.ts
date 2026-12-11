@@ -73,6 +73,10 @@ export class FakeTelegram {
         return this.message(p, { text: p.text });
       case "sendPhoto":
         return this.message(p, { photo: this.photo(), caption: p.caption });
+      case "sendMediaGroup":
+        return (p.media as unknown[]).map(() => this.message(p, { photo: this.photo() }));
+      case "sendDocument":
+        return this.message(p, { document: { file_id: `doc_${this.fileId++}`, file_unique_id: "d" } });
       case "editMessageText":
         return this.message(p, { text: p.text });
       case "editMessageMedia":
@@ -114,6 +118,30 @@ export class FakeTelegram {
       start: kb[1]![0]!.callback_data,
       cancel: kb[1]![1]!.callback_data,
     };
+  }
+
+  /** Callback data of the most recent button whose text contains `label` (sent to chatId). */
+  button(label: string | RegExp, chatId?: number): string {
+    for (let i = this.calls.length - 1; i >= 0; i--) {
+      const c = this.calls[i]!;
+      if (chatId !== undefined && Number(c.payload.chat_id) !== chatId) continue;
+      const kb = c.payload.reply_markup?.inline_keyboard as
+        { text: string; callback_data?: string }[][] | undefined;
+      for (const row of kb ?? [])
+        for (const b of row) {
+          if (b.callback_data && (typeof label === "string" ? b.text.includes(label) : label.test(b.text)))
+            return b.callback_data;
+        }
+    }
+    throw new Error(`no button "${label}"`);
+  }
+
+  /** Text of the most recent sendMessage to chatId. */
+  lastText(chatId: number): string {
+    const c = [...this.calls]
+      .reverse()
+      .find((x) => x.method === "sendMessage" && Number(x.payload.chat_id) === chatId);
+    return c?.payload.text ?? "";
   }
 
   toasts(): string[] {

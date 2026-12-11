@@ -1,9 +1,17 @@
-import type { GameSettings, QuestionCandidate } from "@imat/core";
-import { parseGroupSettings, type GroupSettings } from "@imat/shared";
+import type { GameSettings, QuestionCandidate, SubmissionStatus } from "@imat/core";
+import { parseGroupSettings, type GroupSettings, type StaffRole } from "@imat/shared";
 import { flattenTopics } from "../db/seed-data.ts";
 import type {
   AdminRole,
   BotStats,
+  ContributorStats,
+  NotificationJob,
+  SessionRow,
+  SubmissionEventRow,
+  SubmissionFilter,
+  SubmissionPatch,
+  SubmissionPayload,
+  SubmissionRow,
   DbGameStatus,
   AssetInput,
   AuditEntry,
@@ -50,6 +58,7 @@ export interface MemQuestion {
   explanation: string | null;
   contentHash: string;
   authorTg: string | null;
+  submissionId?: string | null;
 }
 
 export interface MemGame {
@@ -194,10 +203,6 @@ export class MemoryRepo implements Repo {
     return this.users.get(tgUserId)?.banned ?? false;
   }
 
-  async getAdminRole(tgUserId: string): Promise<AdminRole | null> {
-    return this.admins.get(tgUserId) ?? null;
-  }
-
   async listTopics(): Promise<TopicRow[]> {
     return this.topics;
   }
@@ -312,7 +317,8 @@ export class MemoryRepo implements Repo {
           correctOptionId: "",
           explanation: null,
           contentHash: "",
-          authorTg: it.source === "USER" ? actorTg : null,
+          authorTg: it.authorTg ?? null,
+          submissionId: it.submissionId ?? null,
         };
         this.questions.push(q);
       }
@@ -363,6 +369,13 @@ export class MemoryRepo implements Repo {
     const row = { ...a, id, ref: `A-M${id.padStart(5, "0")}` };
     this.assets.push(row);
     return { id, ref: row.ref };
+  }
+
+  async getAssetById(id: string) {
+    const a = this.assets.find((x) => x.id === id);
+    return a
+      ? { ref: a.ref, storageKey: a.storageKey, mime: a.mime, width: a.width, height: a.height }
+      : null;
   }
 
   async getAssetsByRef(refs: string[]): Promise<Map<string, { id: string }>> {
@@ -524,6 +537,287 @@ export class MemoryRepo implements Repo {
   }
 
   async addQuestionStats(): Promise<void> {}
+
+  // ───────────────────────── Stage 3 ─────────────────────────
+
+  staff = new Map<string, StaffRole[]>();
+  restricted = new Set<string>();
+  termsAccepted = new Set<string>();
+  activeSubmission = new Map<string, string>();
+  submissions = new Map<string, SubmissionRow>();
+  submissionEvents: (SubmissionEventRow & { submissionId: string })[] = [];
+  loginTokens = new Map<string, { tg: string; expiresAt: number; used: boolean }>();
+  sessions = new Map<string, SessionRow>();
+  notifications: (NotificationJob & {
+    status: "PENDING" | "SENDING" | "SENT" | "FAILED";
+    sendAfter: number;
+    error?: string;
+  })[] = [];
+  xpLedger: { tg: string; amount: number; reason: string; sourceType: string; sourceId: string }[] = [];
+
+  async getStaffRoles(tgUserId: string): Promise<StaffRole[]> {
+    const fromLegacy = this.admins.get(tgUserId);
+    const roles = new Set(this.staff.get(tgUserId) ?? []);
+    if (fromLegacy) roles.add(fromLegacy === "OWNER" ? "SUPER_ADMIN" : fromLegacy);
+    return [...roles].sort();
+  }
+
+  async setStaffRoles(
+    tgUserId: string,
+    roles: StaffRole[],
+    _grantedByTg: string | null = null,
+  ): Promise<void> {
+    this.staff.set(tgUserId, [...roles]);
+    this.admins.delete(tgUserId);
+  }
+
+  async isRestricted(tgUserId: string): Promise<boolean> {
+    return this.restricted.has(tgUserId) || (this.users.get(tgUserId)?.banned ?? false);
+  }
+
+  async hasAcceptedContributionTerms(tgUserId: string): Promise<boolean> {
+    return this.termsAccepted.has(tgUserId);
+  }
+
+  async acceptContributionTerms(tgUserId: string): Promise<void> {
+    this.termsAccepted.add(tgUserId);
+  }
+
+  async getActiveSubmission(tgUserId: string): Promise<string | null> {
+    return this.activeSubmission.get(tgUserId) ?? null;
+  }
+
+  async setActiveSubmission(tgUserId: string, submissionId: string | null): Promise<void> {
+    if (submissionId === null) this.activeSubmission.delete(tgUserId);
+    else this.activeSubmission.set(tgUserId, submissionId);
+  }
+
+  async createSubmission(authorTg: string, payload: SubmissionPayload): Promise<SubmissionRow> {
+    const id = this.nextId();
+    const u = this.users.get(authorTg);
+    const now = Date.now();
+    const row: SubmissionRow = {
+      id,
+      publicId: `S-M${id.padStart(5, "0")}`,
+      authorTg,
+      authorName: u?.firstName ?? "",
+      authorUsername: u?.username ?? null,
+      status: "DRAFT",
+      payload: structuredClone(payload),
+      revision: 0,
+      assigneeTg: null,
+      duplicateOf: [],
+      publishedQuestionPublicId: null,
+      createdAt: now,
+      updatedAt: now,
+      submittedAt: null,
+      decidedAt: null,
+    };
+    this.submissions.set(id, row);
+    return structuredClone(row);
+  }
+
+  async getSubmission(idOrPublicId: string): Promise<SubmissionRow | null> {
+    const row =
+      this.submissions.get(idOrPublicId) ??
+      [...this.submissions.values()].find((s) => s.publicId === idOrPublicId);
+    if (!row) return null;
+    const q = this.questions.find((x) => x.submissionId === row.id);
+    return structuredClone({ ...row, publishedQuestionPublicId: q?.publicId ?? null });
+  }
+
+  async listSubmissions(f: SubmissionFilter): Promise<SubmissionRow[]> {
+    let rows = [...this.submissions.values()]
+      .filter((s) => !f.statuses?.length || f.statuses.includes(s.status))
+      .filter((s) => !f.authorTg || s.authorTg === f.authorTg)
+      .filter((s) => !f.assigneeTg || s.assigneeTg === f.assigneeTg)
+      .filter((s) => !f.beforeId || Number(s.id) < Number(f.beforeId));
+    rows = f.authorTg
+      ? rows.sort((a, b) => b.updatedAt - a.updatedAt || Number(b.id) - Number(a.id))
+      : rows.sort(
+          (a, b) =>
+            (a.submittedAt ?? a.createdAt) - (b.submittedAt ?? b.createdAt) || Number(a.id) - Number(b.id),
+        );
+    const out: SubmissionRow[] = [];
+    for (const r of rows.slice(0, Math.min(f.limit ?? 50, 200))) out.push((await this.getSubmission(r.id))!);
+    return out;
+  }
+
+  async updateSubmission(
+    id: string,
+    patch: SubmissionPatch,
+    expected: { status?: SubmissionStatus; revision?: number },
+  ): Promise<SubmissionRow | null> {
+    const row = this.submissions.get(id);
+    if (!row) return null;
+    if (expected.status && row.status !== expected.status) return null;
+    if (expected.revision !== undefined && row.revision !== expected.revision) return null;
+    if (patch.payload) {
+      row.payload = structuredClone(patch.payload);
+      row.revision++;
+    }
+    if (patch.status) row.status = patch.status;
+    if (patch.assigneeTg !== undefined) row.assigneeTg = patch.assigneeTg;
+    if (patch.duplicateOf) row.duplicateOf = [...patch.duplicateOf];
+    if (patch.submittedAt !== undefined) row.submittedAt = patch.submittedAt;
+    if (patch.decidedByTg) row.decidedAt = Date.now();
+    row.updatedAt = Date.now();
+    return this.getSubmission(id);
+  }
+
+  async addSubmissionEvent(e: {
+    submissionId: string;
+    actorTg: string | null;
+    action: string;
+    fromStatus: string | null;
+    toStatus: string | null;
+    publicMessage?: string | null;
+    internalNote?: string | null;
+  }): Promise<void> {
+    this.submissionEvents.push({
+      id: this.nextId(),
+      submissionId: e.submissionId,
+      actorTg: e.actorTg,
+      actorName: e.actorTg ? (this.users.get(e.actorTg)?.firstName ?? null) : null,
+      action: e.action,
+      fromStatus: e.fromStatus,
+      toStatus: e.toStatus,
+      publicMessage: e.publicMessage ?? null,
+      internalNote: e.internalNote ?? null,
+      at: Date.now(),
+    });
+  }
+
+  async listSubmissionEvents(submissionId: string): Promise<SubmissionEventRow[]> {
+    return this.submissionEvents
+      .filter((e) => e.submissionId === submissionId)
+      .map(({ submissionId: _s, ...e }) => ({ ...e }));
+  }
+
+  async countSubmissions(
+    authorTg: string,
+    opts: { statuses?: SubmissionStatus[]; submittedSinceMs?: number; decidedSinceMs?: number },
+  ): Promise<number> {
+    return [...this.submissions.values()].filter(
+      (s) =>
+        s.authorTg === authorTg &&
+        (!opts.statuses?.length || opts.statuses.includes(s.status)) &&
+        (opts.submittedSinceMs === undefined || (s.submittedAt ?? -Infinity) >= opts.submittedSinceMs) &&
+        (opts.decidedSinceMs === undefined || (s.decidedAt ?? -Infinity) >= opts.decidedSinceMs),
+    ).length;
+  }
+
+  async contributorStats(tgUserId: string): Promise<ContributorStats> {
+    const mine = [...this.submissions.values()].filter((s) => s.authorTg === tgUserId);
+    const n = (...st: SubmissionStatus[]) => mine.filter((s) => st.includes(s.status)).length;
+    return {
+      drafts: n("DRAFT"),
+      pending: n("PENDING_REVIEW", "UNDER_REVIEW", "NEEDS_REVISION"),
+      approved: n("APPROVED"),
+      rejected: n("REJECTED"),
+      total: mine.length,
+    };
+  }
+
+  async setAssetStatus(assetId: string, status: "PENDING" | "CLEAN" | "REJECTED"): Promise<void> {
+    const a = this.assets.find((x) => x.id === assetId);
+    if (a) (a as { status?: string }).status = status;
+  }
+
+  async createLoginToken(tgUserId: string, tokenHash: string, expiresAt: number): Promise<void> {
+    this.loginTokens.set(tokenHash, { tg: tgUserId, expiresAt, used: false });
+  }
+
+  async consumeLoginToken(tokenHash: string, now: number): Promise<string | null> {
+    const t = this.loginTokens.get(tokenHash);
+    if (!t || t.used || t.expiresAt <= now) return null;
+    t.used = true;
+    return t.tg;
+  }
+
+  async createSession(s: { idHash: string; tg: string; csrf: string; expiresAt: number }): Promise<void> {
+    this.sessions.set(s.idHash, { tg: s.tg, csrf: s.csrf, expiresAt: s.expiresAt, lastSeenAt: Date.now() });
+  }
+
+  async getSession(idHash: string): Promise<SessionRow | null> {
+    const s = this.sessions.get(idHash);
+    return s ? { ...s } : null;
+  }
+
+  async touchSession(idHash: string, expiresAt: number): Promise<void> {
+    const s = this.sessions.get(idHash);
+    if (s) Object.assign(s, { expiresAt, lastSeenAt: Date.now() });
+  }
+
+  async deleteSession(idHash: string): Promise<void> {
+    this.sessions.delete(idHash);
+  }
+
+  async deleteUserSessions(tgUserId: string): Promise<void> {
+    for (const [k, s] of this.sessions) if (s.tg === tgUserId) this.sessions.delete(k);
+  }
+
+  async enqueueNotification(
+    tgUserId: string,
+    kind: string,
+    payload: Record<string, unknown>,
+    sendAfter?: number,
+  ): Promise<void> {
+    this.notifications.push({
+      id: this.nextId(),
+      tg: tgUserId,
+      kind,
+      payload: structuredClone(payload),
+      attempts: 0,
+      status: "PENDING",
+      sendAfter: sendAfter ?? Date.now(),
+    });
+  }
+
+  async claimNotifications(limit: number, now: number): Promise<NotificationJob[]> {
+    const due = this.notifications
+      .filter((n) => n.status === "PENDING" && n.sendAfter <= now)
+      .slice(0, limit);
+    for (const n of due) {
+      n.status = "SENDING";
+      n.attempts++;
+    }
+    return due.map(({ id, tg, kind, payload, attempts }) => ({ id, tg, kind, payload, attempts }));
+  }
+
+  async completeNotification(
+    id: string,
+    result: { ok: true } | { ok: false; error: string; retryAt: number | null },
+  ): Promise<void> {
+    const n = this.notifications.find((x) => x.id === id);
+    if (!n) return;
+    if (result.ok) n.status = "SENT";
+    else if (result.retryAt !== null)
+      Object.assign(n, { status: "PENDING", sendAfter: result.retryAt, error: result.error });
+    else Object.assign(n, { status: "FAILED", error: result.error });
+  }
+
+  async awardXp(
+    tgUserId: string,
+    amount: number,
+    reason: string,
+    source: { type: string; id: string },
+    levelFor: (xp: number) => number,
+  ): Promise<{ awarded: boolean; xp: number; level: number; prevLevel: number }> {
+    const dup = this.xpLedger.some(
+      (x) =>
+        x.tg === tgUserId && x.reason === reason && x.sourceType === source.type && x.sourceId === source.id,
+    );
+    const u = this.users.get(tgUserId) ?? { tgUserId, firstName: "", xp: 0, level: 1, banned: false };
+    const prevLevel = u.level;
+    if (!dup) {
+      this.xpLedger.push({ tg: tgUserId, amount, reason, sourceType: source.type, sourceId: source.id });
+      u.xp += amount;
+    }
+    u.level = levelFor(u.xp);
+    this.users.set(tgUserId, u);
+    return { awarded: !dup, xp: u.xp, level: u.level, prevLevel };
+  }
 
   async getUserSummary(tgUserId: string): Promise<UserSummary | null> {
     const u = this.users.get(tgUserId);

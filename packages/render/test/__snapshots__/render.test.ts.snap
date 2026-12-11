@@ -6,9 +6,9 @@ exports[`question cards (golden snapshots) > chemistry: stable SVG and a valid 1
 
 exports[`question cards (golden snapshots) > logic: stable SVG and a valid 1080px PNG 1`] = `"61bdcc35256bb0f3dd8ec85cdb3674b64c11b2178cba940d4e481d08d34d4ac2"`;
 
-exports[`question cards (golden snapshots) > math: stable SVG and a valid 1080px PNG 1`] = `"e9cd13efcaf52dd3cab8b1a35908124cd03502326ab84965876be7cf8a7ac000"`;
+exports[`question cards (golden snapshots) > math: stable SVG and a valid 1080px PNG 1`] = `"82ae7653f6b8a5a174e61ee3e11fc47da162a00bf7b26ecb65557d1de1619c20"`;
 
-exports[`question cards (golden snapshots) > physics: stable SVG and a valid 1080px PNG 1`] = `"e76ee28184dcc96b1d14f485afe062faf2bfbf49a0801150b38a2c83ce8edf7c"`;
+exports[`question cards (golden snapshots) > physics: stable SVG and a valid 1080px PNG 1`] = `"7ceb7f8b15b6b65525d9a0138b56278619c693ea4c3e7fbb5fd10e3aa870267a"`;
 
 exports[`question cards (golden snapshots) > reveal variant differs and includes the explanation 1`] = `"9e42addff0b392618a65d6f25ae6daf133a62e5257c18ff065bacc54abcb32cb"`;
 

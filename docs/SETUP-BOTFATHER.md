@@ -8,6 +8,9 @@
    quiz - Start a quiz lobby: /quiz [count] [topic]
    cancel - Cancel the running game (starter/admin)
    me - Your stats
+   submit - Suggest a question
+   mysubmissions - Your suggested questions
+   guide - How to format formulas
    settings - Group settings (admins)
    help - How to play
    privacy - What data we store

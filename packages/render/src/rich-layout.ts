@@ -248,6 +248,34 @@ function renderFlow(ctx: Ctx, nodes: Inline[], maxWidth: number, extra: Style = 
     });
   };
 
+  // Items without a space between them (e.g. a formula followed by "?") must never wrap apart:
+  // wrap them in non-wrapping clusters.
+  const top = groupRuns(items, dir);
+  const laid = layout(top, dir);
+  const clusters: El[] = [];
+  let cur: El[] = [];
+  top.forEach((it, i) => {
+    cur.push(laid[i]!);
+    const next = top[i + 1];
+    const glued = !!next && it.kind !== "break" && next.kind !== "break" && !next.space;
+    if (!glued) {
+      clusters.push(
+        cur.length === 1
+          ? cur[0]!
+          : h(
+              "div",
+              {
+                display: "flex",
+                flexDirection: dir === "rtl" ? "row-reverse" : "row",
+                alignItems: "flex-end",
+              },
+              ...cur,
+            ),
+      );
+      cur = [];
+    }
+  });
+
   return h(
     "div",
     {
@@ -258,7 +286,7 @@ function renderFlow(ctx: Ctx, nodes: Inline[], maxWidth: number, extra: Style = 
       width: maxWidth,
       ...extra,
     },
-    ...layout(groupRuns(items, dir), dir),
+    ...clusters,
   );
 }
 

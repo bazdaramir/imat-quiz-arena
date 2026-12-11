@@ -49,9 +49,14 @@ describe("HTTP server", () => {
     const w = makeWorld();
     const dm = { id: 1001, type: "private" };
     await w.bot.handleUpdate(commandUpdate(user(1), "/start", dm));
-    expect(w.fake.byMethod("sendMessage").at(-1)!.payload.reply_markup.inline_keyboard[0][0].url).toContain(
-      "startgroup=true",
+    const kb = w.fake.byMethod("sendMessage").at(-1)!.payload.reply_markup.inline_keyboard.flat() as {
+      text: string;
+      url?: string;
+    }[];
+    expect(kb.map((b) => b.text)).toEqual(
+      expect.arrayContaining(["➕ Suggest a question", "📬 My submissions"]),
     );
+    expect(kb.find((b) => b.url)!.url).toContain("startgroup=true");
     await w.bot.handleUpdate(commandUpdate(user(1), "/start me", dm));
     expect(w.fake.byMethod("sendMessage").at(-1)!.payload.text).toContain("Level 1");
     await w.bot.handleUpdate(commandUpdate(user(1), "/help", dm));

@@ -1,6 +1,6 @@
 # Community contributions — submissions, moderation, rewards
 
-Date: 2026-12-11. Status: [Planned] (no submission code exists yet; tables in §5).
+Date: 2026-12-11. **Status: built in Stage 3** except where marked ⏳: staff Telegram-chat alerts (§4), keyboard shortcuts (§4), useful-question bonus, badges, contributor leaderboard and Trusted Contributor (§7), minimum-activity rule (§6), draft expiry clean-up. The wizard uses its own durable state machine instead of `@grammyjs/conversations` (ASSUMPTIONS #36).
 
 ## 1. Goals
 

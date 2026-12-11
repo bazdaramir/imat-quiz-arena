@@ -32,6 +32,14 @@ export async function seed(pool: pg.Pool, ownerTgId: string): Promise<void> {
          ON CONFLICT (user_id) DO UPDATE SET role = 'OWNER'`,
         [ownerTgId],
       );
+      const hasStaff = await client.query("SELECT to_regclass('public.staff_roles') AS t");
+      if (hasStaff.rows[0].t) {
+        await client.query(
+          `INSERT INTO staff_roles (user_id, role) SELECT id, 'SUPER_ADMIN' FROM users WHERE tg_user_id = $1::bigint
+           ON CONFLICT DO NOTHING`,
+          [ownerTgId],
+        );
+      }
     }
     await client.query("COMMIT");
   } catch (e) {

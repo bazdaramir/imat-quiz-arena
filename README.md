@@ -36,10 +36,10 @@ BotFather settings: [docs/SETUP-BOTFATHER.md](docs/SETUP-BOTFATHER.md). Import f
 
 ## Commands
 
-| Where | Command                                                                                                                              |
-| ----- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| Group | `/quiz [5\|10\|15\|20] [topic]` (e.g. `/quiz 10 bio`, `/quiz genetics`), `/cancel`, `/settings` (admins), `/me`, `/help`, `/privacy` |
-| DM    | `/start`, `/me`, `/help`, `/privacy`; admins: `/import` (CSV/JSON), `/stats`                                                         |
+| Where | Command                                                                                                                                                                                                          |
+| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Group | `/quiz [5\|10\|15\|20] [topic]` (e.g. `/quiz 10 bio`, `/quiz genetics`), `/cancel`, `/settings` (admins), `/me`, `/help`, `/privacy`                                                                             |
+| DM    | `/start` (menu), `/submit` (suggest a question), `/mysubmissions`, `/guide`, `/me`, `/help`, `/privacy`; staff: `/admin` (dashboard login link), `/import` (CSV/JSON/XLSX preview → import), `/export`, `/stats` |
 
 ## Tests
 
@@ -76,6 +76,12 @@ What they cover:
 
 ## Status
 
-**Built (Stage 1):** monorepo, CI, Docker; full schema with migrations and seed; pure engine with scoring, tie-break, XP and selection; MathJax/Satori/resvg cards with `file_id` caching; grammY bot with lobby, question flow, signed callbacks, private toasts, reveal, results, Play again; central rate-limited outbound queue; crash recovery; CSV/JSON import; `/stats`; health and metrics.
+**Built:**
 
-**Next:** Stage 2 (OpenSkill ranked tiers, seasons, `/top`, profile cards, weekly digest) → Stage 3 (submissions, moderation, reports, Mini App admin) → Stage 4 (Mini App game mode) → Stage 5 (anomaly detection, prizes, load test, production hardening).
+- Stage 1 — engine, group game, cards, recovery, import, CI/Docker.
+- Stage 2 — Markdown + LaTeX content format, tables/images/Persian on cards, render worker pool, question bank v2 (public ids, tags, versions, audit log), import preview → commit, XLSX, export.
+- Stage 3 — "Suggest a question" wizard in the bot, moderation workflow, contributor notifications and XP, staff roles, admin dashboard (moderation center) at `/admin`.
+
+**Next:** Stage 4 (full admin dashboard) and Stage 5 (Solo Practice, Daily Challenge, more game modes). See [docs/DEVELOPMENT-ROADMAP.md](docs/DEVELOPMENT-ROADMAP.md).
+
+**Try the dashboard locally** (no Telegram/DB needed): `pnpm --filter @imat/admin build && pnpm --filter @imat/bot demo:admin`, then open the printed login link.

@@ -43,6 +43,8 @@ Stages 2 and 5 (Practice) can run in parallel after the content package exists; 
 
 ## Stage 3 — Community contributions
 
+**Progress (2026-12-11): delivered.** Bot wizard with preview/drafts/edits, moderation state machine, notifications, XP ledger, staff roles, Telegram-link login with sessions + CSRF, moderation center dashboard (served by the bot at `/admin`), migration `0003`. Open (moved to Stage 4/6): staff Telegram chat alerts for new submissions, dashboard keyboard shortcuts, draft expiry job, useful-question bonus, contributor badges and leaderboard, trusted-contributor status.
+
 - **Features**: bot wizard (`/submit`, menu button) with preview, edit, back, cancel, drafts, formatting guide; submission statuses; contributor notifications; `/mysubmissions`; rewards via XP ledger; anti-spam limits; **minimal dashboard**: Telegram login link, sessions, RBAC, moderation queue (claim, edit, request revision, approve, reject, notes, similar questions).
 - **Tasks**: `@grammyjs/conversations` with Redis storage; submission state machine in `packages/core`; moderation API; notification queue (BullMQ) with Telegram-safe pacing; contributor terms acceptance.
 - **DB**: `submissions`, `submission_events`, `staff_roles`, `sessions`, `login_tokens`, `notifications`, `xp_transactions`.

@@ -58,3 +58,22 @@ export function questionCardKey(
 export function sha256(data: string | Buffer): string {
   return createHash("sha256").update(data).digest("hex");
 }
+
+/**
+ * Re-encodes an uploaded PNG/JPEG to a fresh PNG (drops EXIF/GPS and any trailing data such as
+ * polyglot payloads) and downsizes it so the longest side is at most `maxDim` px.
+ */
+export function reencodeImage(
+  bytes: Buffer,
+  mime: "image/png" | "image/jpeg",
+  width: number,
+  height: number,
+  maxDim = 2000,
+): { png: Buffer; width: number; height: number } {
+  const k = Math.min(1, maxDim / Math.max(width, height));
+  const w = Math.max(1, Math.round(width * k));
+  const h = Math.max(1, Math.round(height * k));
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><image width="${w}" height="${h}" preserveAspectRatio="none" xlink:href="data:${mime};base64,${bytes.toString("base64")}"/></svg>`;
+  const out = new Resvg(svg, { fitTo: { mode: "original" }, font: { loadSystemFonts: false } }).render();
+  return { png: out.asPng(), width: out.width, height: out.height };
+}

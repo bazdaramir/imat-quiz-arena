@@ -59,6 +59,7 @@ export function makeWorldWith(repo: Repo, snapshotsIn?: SnapshotStore, fakeIn?: 
     mediaDir: "./data/test-media",
     assetStore: new MemoryAssetStore(),
     downloadFile: async (fileId) => files.get(fileId) ?? Buffer.from(""),
+    renderPreview: async () => PNG,
   }) as unknown as Bot;
   fake.install(bot);
   holder.runtime = new GameRuntime({
