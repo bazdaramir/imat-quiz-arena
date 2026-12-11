@@ -18,8 +18,11 @@
     "@fontsource/inter": "^5.3.1",
     "@fontsource/noto-sans-math": "^5.3.1",
     "@fontsource/vazirmatn": "^5.3.1",
+    "@imat/content": "workspace:^",
     "@resvg/resvg-js": "^2.6.2",
+    "harfbuzzjs": "1.6.4",
     "mathjax-full": "3.2.2",
-    "satori": "^0.64.3"
+    "satori": "^0.64.3",
+    "tsx": "^4.23.15"
   }
 }

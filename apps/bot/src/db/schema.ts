@@ -23,13 +23,7 @@ const id = (name: string) => bigint(name, { mode: "number" });
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
 
 export const adminRole = pgEnum("admin_role", ["OWNER", "ADMIN", "MODERATOR"]);
-export const questionStatus = pgEnum("question_status", [
-  "DRAFT",
-  "PENDING_REVIEW",
-  "APPROVED",
-  "REJECTED",
-  "RETIRED",
-]);
+export type QuestionStatus = "DRAFT" | "PUBLISHED" | "ARCHIVED";
 export const questionSource = pgEnum("question_source", ["ADMIN", "USER", "IMPORT"]);
 export const gameMode = pgEnum("game_mode", ["CLASSIC", "MINIAPP"]);
 export const gameStatus = pgEnum("game_status", ["LOBBY", "RUNNING", "FINISHED", "CANCELLED", "ABORTED"]);
@@ -86,26 +80,37 @@ export const topics = pgTable("topics", {
   archivedAt: ts("archived_at"),
 });
 
-export const media = pgTable("media", {
+export const assets = pgTable("assets", {
   id: id("id").primaryKey().generatedAlwaysAsIdentity(),
+  ref: text("ref").notNull().unique(),
   sha256: text("sha256").notNull().unique(),
   mime: text("mime").notNull(),
   bytes: integer("bytes").notNull(),
   width: integer("width"),
   height: integer("height"),
   storageKey: text("storage_key").notNull(),
+  storage: text("storage").$type<"local" | "s3">().notNull().default("local"),
+  status: text("status").$type<"PENDING" | "CLEAN" | "REJECTED">().notNull().default("CLEAN"),
+  uploadedBy: id("uploaded_by"),
   tgFileId: text("tg_file_id"),
+  createdAt: ts("created_at").notNull().defaultNow(),
 });
 
 export const questions = pgTable("questions", {
   id: id("id").primaryKey().generatedAlwaysAsIdentity(),
   topicId: id("topic_id").notNull(),
-  status: questionStatus("status").notNull().default("DRAFT"),
+  publicId: text("public_id").notNull().unique(),
+  title: text("title"),
+  status: text("status").$type<QuestionStatus>().notNull().default("DRAFT"),
   source: questionSource("source").notNull(),
+  sourceRef: text("source_ref"),
   authorUserId: id("author_user_id"),
   currentVersionId: id("current_version_id"),
   difficulty: smallint("difficulty"),
+  submissionId: id("submission_id"),
   createdAt: ts("created_at").notNull().defaultNow(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+  archivedAt: ts("archived_at"),
 });
 
 export interface OptionJson {
@@ -123,8 +128,54 @@ export const questionVersions = pgTable("question_versions", {
   options: jsonb("options").$type<OptionJson[]>().notNull(),
   correctOptionId: text("correct_option_id").notNull(),
   explanation: text("explanation"),
+  lang: text("lang").$type<"en" | "fa" | "mixed">().notNull().default("en"),
+  contentHash: text("content_hash").notNull(),
+  changeNote: text("change_note"),
   createdBy: id("created_by"),
   createdAt: ts("created_at").notNull().defaultNow(),
+});
+
+export const tags = pgTable("tags", {
+  id: id("id").primaryKey().generatedAlwaysAsIdentity(),
+  slug: text("slug").notNull().unique(),
+  name: text("name").notNull(),
+  createdAt: ts("created_at").notNull().defaultNow(),
+});
+
+export const questionTags = pgTable(
+  "question_tags",
+  { questionId: id("question_id").notNull(), tagId: id("tag_id").notNull() },
+  (t) => [primaryKey({ columns: [t.questionId, t.tagId] })],
+);
+
+export const questionVersionAssets = pgTable(
+  "question_version_assets",
+  { versionId: id("version_id").notNull(), assetId: id("asset_id").notNull() },
+  (t) => [primaryKey({ columns: [t.versionId, t.assetId] })],
+);
+
+export const questionImports = pgTable("question_imports", {
+  id: id("id").primaryKey().generatedAlwaysAsIdentity(),
+  uploadedBy: id("uploaded_by"),
+  fileName: text("file_name").notNull(),
+  format: text("format").$type<"csv" | "json" | "xlsx">().notNull(),
+  status: text("status").$type<"PREVIEW" | "COMMITTED" | "DISCARDED">().notNull().default("PREVIEW"),
+  report: jsonb("report").notNull(),
+  items: jsonb("items").notNull(),
+  createdAt: ts("created_at").notNull().defaultNow(),
+  committedAt: ts("committed_at"),
+});
+
+export const auditLog = pgTable("audit_log", {
+  id: id("id").primaryKey().generatedAlwaysAsIdentity(),
+  actorUserId: id("actor_user_id"),
+  action: text("action").notNull(),
+  entityType: text("entity_type").notNull(),
+  entityId: text("entity_id").notNull(),
+  before: jsonb("before"),
+  after: jsonb("after"),
+  ipHash: text("ip_hash"),
+  at: ts("at").notNull().defaultNow(),
 });
 
 export const questionStats = pgTable("question_stats", {
@@ -133,6 +184,10 @@ export const questionStats = pgTable("question_stats", {
   correct: integer("correct").notNull().default(0),
   avgMs: integer("avg_ms").notNull().default(0),
   reportsOpen: integer("reports_open").notNull().default(0),
+  optionPicks: jsonb("option_picks")
+    .$type<Record<string, number>>()
+    .notNull()
+    .default(sql`'{}'::jsonb`),
 });
 
 export const renderCache = pgTable("render_cache", {

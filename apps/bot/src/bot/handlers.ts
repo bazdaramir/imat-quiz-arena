@@ -1,13 +1,15 @@
 import { ALLOWED_QUESTION_COUNTS, escapeHtml, t, type GroupSettings } from "@imat/shared";
-import { Bot, InlineKeyboard, type Context } from "grammy";
+import { Bot, InlineKeyboard, InputFile, type Context } from "grammy";
 import type { BotFullInfo } from "grammy/types";
 import { TOPIC_ALIASES } from "../db/seed-data.ts";
-import { importQuestionsFile } from "../import/importer.ts";
+import { LocalAssetStore, type AssetStore } from "../assets/store.ts";
+import { exportQuestions } from "../import/exporter.ts";
+import { commitImport, previewImport, type ImportFormat, type ImportReport } from "../import/importer.ts";
 import type { Logger } from "../logger.ts";
 import type { Metrics } from "../metrics.ts";
 import type { Repo, TopicRow } from "../repo/types.ts";
 import type { GameRuntime } from "../runtime/game-runtime.ts";
-import { verifyCallback } from "../telegram/callback.ts";
+import { signCallback, verifyCallback } from "../telegram/callback.ts";
 import { displayName } from "../telegram/texts.ts";
 
 export interface BotDeps {
@@ -21,6 +23,10 @@ export interface BotDeps {
   ownerTgId: string;
   defaultTz: string;
   mediaDir: string;
+  /** Where imported images are stored (default: local disk under mediaDir). */
+  assetStore?: AssetStore;
+  /** Image downloader override for imports (tests). */
+  fetchImage?: (url: string) => Promise<{ bytes: Buffer; contentType: string }>;
   /** Downloads a Telegram file by file_id (injected so tests need no network). */
   downloadFile?: (fileId: string) => Promise<Buffer>;
 }
@@ -42,6 +48,36 @@ export function resolveTopic(query: string, topics: TopicRow[]): TopicRow | null
   );
   matches.sort((a, b) => a.path.split(".").length - b.path.split(".").length);
   return matches[0];
+}
+
+export function formatImportReport(r: ImportReport): string {
+  const issues = [
+    ...r.invalid.map((e) => ({ ...e, kind: "✖" })),
+    ...r.warnings.map((e) => ({ ...e, kind: "⚠" })),
+  ]
+    .sort((a, b) => a.row - b.row)
+    .slice(0, 20)
+    .map((e) => `${e.kind} row ${e.row}${e.field ? ` (${e.field})` : ""}: ${escapeHtml(e.error)}`);
+  const dups = r.duplicates
+    .slice(0, 10)
+    .map((d) => `≈ row ${d.row} duplicates ${escapeHtml(d.matches.join(", "))}`);
+  const more =
+    r.invalid.length + r.warnings.length > 20
+      ? `\n…and ${r.invalid.length + r.warnings.length - 20} more`
+      : "";
+  return (
+    [
+      t("import.preview", {
+        format: r.format.toUpperCase(),
+        total: r.total,
+        creates: r.creates,
+        updates: r.updates,
+        invalid: new Set(r.invalid.map((e) => e.row)).size,
+        duplicates: r.duplicates.length,
+      }),
+      ...(issues.length || dups.length ? ["", ...issues, ...dups] : []),
+    ].join("\n") + more
+  );
 }
 
 export function parseQuizArgs(text: string): { count?: number; topic: string; badCount: boolean } {
@@ -228,27 +264,25 @@ export function createBot(d: BotDeps): Bot<Ctx> {
     await ctx.reply(t("stats.text", { ...s, active: d.runtime.activeCount }), { parse_mode: "HTML" });
   });
 
+  const assetStore = d.assetStore ?? new LocalAssetStore(d.mediaDir);
+
   const runImport = async (ctx: Ctx, fileId: string, fileName: string) => {
     if (!d.downloadFile) return;
     try {
       const content = await d.downloadFile(fileId);
-      const report = await importQuestionsFile(d.repo, content, fileName, {
-        mediaDir: d.mediaDir,
+      const { importId, report } = await previewImport(d.repo, content, fileName, {
+        store: assetStore,
         createdByTg: String(ctx.from!.id),
+        fetchImage: d.fetchImage,
       });
-      const errors = report.invalid
-        .slice(0, 15)
-        .map((e) => `\n• row ${e.row}: ${e.error}`)
-        .join("");
-      await ctx.reply(
-        t("import.report", {
-          total: report.total,
-          imported: report.imported,
-          invalid: report.invalid.length,
-          duplicates: report.duplicates.length,
-          errors: escapeHtml(errors),
-        }),
-      );
+      const kb = new InlineKeyboard();
+      if (report.valid > 0)
+        kb.text(
+          t("import.btn.commit", { n: report.valid }),
+          signCallback(d.callbackSecret, { kind: "m", shortId: importId }),
+        );
+      kb.text(t("import.btn.discard"), signCallback(d.callbackSecret, { kind: "x", shortId: importId }));
+      await ctx.reply(formatImportReport(report), { parse_mode: "HTML", reply_markup: kb });
     } catch (err) {
       d.log.warn({ err }, "import failed");
       await ctx.reply(t("import.failed", { error: (err as Error).message }));
@@ -262,6 +296,28 @@ export function createBot(d: BotDeps): Bot<Ctx> {
     if (doc) return runImport(ctx, doc.file_id, doc.file_name ?? "import");
     pendingImport.set(String(ctx.from!.id), Date.now());
     await ctx.reply(t("import.prompt"));
+  });
+
+  bot.command("export", async (ctx) => {
+    if (ctx.chat.type !== "private") return ctx.reply(t("dm.only"));
+    if (!(await isBotAdmin(String(ctx.from!.id)))) return ctx.reply(t("admin.only"));
+    const args = (ctx.match ?? "").trim().split(/\s+/).filter(Boolean);
+    const format = (["csv", "json", "xlsx"].includes(args[0] ?? "") ? args.shift() : "csv") as ImportFormat;
+    const topicQuery = args.join(" ");
+    const topic = topicQuery ? resolveTopic(topicQuery, await d.repo.listTopics()) : null;
+    if (topic === undefined)
+      return ctx.reply(t("lobby.unknownTopic", { topic: escapeHtml(topicQuery), topics: "" }));
+    const out = await exportQuestions(d.repo, format, { topicId: topic?.id ?? null });
+    await d.repo.appendAudit({
+      actorTg: String(ctx.from!.id),
+      action: "question.export",
+      entityType: "export",
+      entityId: out.fileName,
+      after: { count: out.count, format },
+    });
+    await ctx.replyWithDocument(new InputFile(out.data, out.fileName), {
+      caption: t("export.done", { n: out.count }),
+    });
   });
 
   bot.on("message:document", async (ctx) => {
@@ -295,6 +351,29 @@ export function createBot(d: BotDeps): Bot<Ctx> {
     if (rate.size > 50_000) rate.clear();
 
     const chatId = String(chat.id);
+    if (data.kind === "m" || data.kind === "x") {
+      if (chat.type !== "private" || !(await isBotAdmin(uid)))
+        return ctx.answerCallbackQuery({ text: t("admin.only") });
+      const rec = await d.repo.getImport(data.shortId);
+      if (!rec || rec.status !== "PREVIEW") return ctx.answerCallbackQuery({ text: t("import.gone") });
+      if (data.kind === "x") {
+        await d.repo.setImportStatus(data.shortId, "DISCARDED");
+        await ctx.answerCallbackQuery({ text: t("import.discarded") });
+        return ctx.reply(t("import.discarded"));
+      }
+      await ctx.answerCallbackQuery({ text: t("import.committing") });
+      try {
+        const results = await commitImport(d.repo, data.shortId, uid);
+        const created = results.filter((r) => r.created).length;
+        const updated = results.filter((r) => !r.created && !r.unchanged).length;
+        await ctx.reply(
+          t("import.committed", { created, updated, unchanged: results.length - created - updated }),
+        );
+      } catch (err) {
+        await ctx.reply(t("import.failed", { error: (err as Error).message }));
+      }
+      return;
+    }
     const text = await d.runtime.onCallback(
       data,
       { tgUserId: uid, name: displayName(ctx.from) },

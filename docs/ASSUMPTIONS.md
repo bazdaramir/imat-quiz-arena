@@ -17,7 +17,7 @@ Append-only, dated. Each entry: decision → why. Revisit with the client via `O
 11. **Callback data** also covers lobby buttons (`r` ready, `l` leave, `s` start, `c` cancel, `p` play again), each HMAC-signed like answers. MAC = first 8 bytes of HMAC-SHA256, base64url (64-bit tag).
 12. **Answers before `opened_at`** (a tap in the few ms between Telegram delivering the photo and our send call returning) are rejected with "the question isn't open yet" rather than accepted with 0 latency.
 13. **Persian names**: the results card is a plain SVG template so resvg does real text shaping/bidi with the bundled Vazirmatn font; emoji are stripped from names on cards (no emoji font bundled). Question cards use Satori (English content).
-14. **Card theme**: one dark navy card for both Telegram light and dark themes (the image carries its own background).
+14. **Card theme**: superseded by #23 below.
 15. **Late join** starts with 0 points for missed questions; a late joiner can answer the question that is open when they join and counts towards "everyone answered" from that moment.
 16. **Group admin check** uses `getChatMember`, cached 5 minutes per (chat, user).
 17. **Lobby edits** are throttled to ≤ 1 per 4 s and coalesced; all outgoing calls share the per-chat queue (burst 2, ≥ 3 s refill, hard cap 20 per rolling 60 s for groups; 1/s for private chats; 25/s global).
@@ -26,3 +26,22 @@ Append-only, dated. Each entry: decision → why. Revisit with the client via `O
 20. **Images** in imports: `https://` URLs or `data:image/png|jpeg;base64,…`, ≤ 2 MB, stored under `MEDIA_DIR` (Docker volume) and referenced from `media`.
 21. **Weekly digest, /top, /me cards** are Stage 2; `/me` returns a text summary in Stage 1 and the "My stats" button deep-links to it.
 22. Weekly Duolingo-style leagues are out of scope (R14 note) — see `ARCHITECTURE.md` › Later.
+
+## 2026-12-11 — Card theme
+
+23. **Cards follow the Exam Abad website design** (https://imat-platform.vercel.app, dark-theme tokens): warm near-black frame (`#0D0B07`), gold accents (`#E9B949` and the site's gold gradient), cream text (`#F5EDD8`), Inter. Question cards use a cream "exam paper" (`#F7F3EA`, ink `#14201B`, subject in green `#0E7C5A`, round letter badges, dark question-number pill) like the site's exam room. The wordmark stays "IMAT Quiz Arena" until the bot name is decided (OPEN_QUESTIONS #2); the potato mascot is not used yet.
+
+## 2026-12-11 — Stage 2 (question bank expansion)
+
+24. **Question status** is a `TEXT` column with a CHECK constraint (`DRAFT`/`PUBLISHED`/`ARCHIVED`) instead of a Postgres enum, because new enum values cannot be used inside the same migration transaction. Stage 1 `APPROVED` → `PUBLISHED`, `RETIRED`/`REJECTED` → `ARCHIVED`, `PENDING_REVIEW` → `DRAFT` (submission statuses move to the Stage 3 `submissions` table).
+25. **Public ids**: new questions get `Q-` + 6 random Crockford-base32 characters, assets `A-` + 6; migrated rows get `Q-`/`A-` + the id in zero-padded hex (still unique, never reused).
+26. **`media` was renamed to `assets`**; the legacy single image of a Stage 1 question becomes an asset link plus an explicit `![](asset:…)` reference appended to its text, so the source is self-contained.
+27. **Content hash** = md5 of (text, options, correct index, explanation). A new version is written only when it changes; metadata edits (title, tags, topic, difficulty, status) update the question without a new version and are audit-logged.
+28. **Single newlines are line breaks** (as users expect from Telegram), unlike plain Markdown.
+29. **Option uniqueness is case-sensitive** (genetics needs `A` and `a`).
+30. **Option order**: each version has at most 4 deterministic permutations; a game picks one at random, so players still see shuffled options while cards stay cacheable.
+31. **Rendering runs in worker threads** (`RENDER_THREADS`, default 2) with a per-card limit (`RENDER_TIMEOUT_MS`, default 3 s) and a 256 MB heap limit; a stuck worker is killed and replaced. Workers load TypeScript through `tsx` (same as the main process).
+32. **Persian/Arabic text on cards** is shaped with HarfBuzz (WASM, `harfbuzzjs`) using the bundled Vazirmatn font and embedded as glyph paths; paragraph direction comes from the first strong character, and opposite-direction runs keep their own order. Unicode bidi is approximated (not the full UBA).
+33. **Assets are stored on local disk** (`MEDIA_DIR`) through an `AssetStore` interface. The S3/R2 implementation will be added when the bucket exists (needs credentials to test); no code outside `assets/store.ts` depends on the backend.
+34. **Admin image imports are not re-encoded** (only type/size checks). Re-encoding (metadata stripping) is required for user uploads in Stage 3.
+35. **Import previews** are stored in `question_imports` (validated writes as JSON) so the commit writes exactly what was previewed; images are stored at preview time (deduplicated by hash) — a discarded preview can leave an unused asset, which is harmless.

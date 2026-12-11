@@ -5,8 +5,14 @@ import type {
   AdminRole,
   BotStats,
   DbGameStatus,
-  ImportItem,
-  MediaInput,
+  AssetInput,
+  AuditEntry,
+  ExportFilter,
+  ExportRow,
+  ImportRecord,
+  QuestionStatus,
+  QuestionWrite,
+  QuestionWriteResult,
   PlayerResultRow,
   QuestionContent,
   Repo,
@@ -16,17 +22,33 @@ import type {
   XpUpdate,
 } from "./types.ts";
 
-interface MemQuestion {
-  id: string;
+interface MemVersion {
   versionId: string;
+  text: string;
+  options: { id: string; text: string }[];
+  correctOptionId: string;
+  explanation: string | null;
+  assetIds: string[];
+}
+
+export interface MemQuestion {
+  id: string;
+  publicId: string;
+  /** Current version id. */
+  versionId: string;
+  versions: MemVersion[];
   topicId: string;
-  status: "APPROVED" | "RETIRED";
+  status: QuestionStatus;
   difficulty: number | null;
+  title: string | null;
+  tags: string[];
+  sourceRef: string | null;
   text: string;
   textNormalized: string;
   options: { id: string; text: string }[];
   correctOptionId: string;
   explanation: string | null;
+  contentHash: string;
   authorTg: string | null;
 }
 
@@ -74,7 +96,11 @@ export class MemoryRepo implements Repo {
   events: { gameId: string; type: string; payload: unknown; at: number }[] = [];
   answers: MemAnswer[] = [];
   results = new Map<string, PlayerResultRow[]>();
-  media: MediaInput[] = [];
+  assets: (AssetInput & { id: string; ref: string })[] = [];
+  /** Bytes of stored assets by storage key (filled by tests or a MemoryAssetStore). */
+  assetBytes = new Map<string, Buffer>();
+  imports = new Map<string, ImportRecord>();
+  audit: AuditEntry[] = [];
   private seq = 1;
 
   constructor() {
@@ -99,7 +125,7 @@ export class MemoryRepo implements Repo {
     return String(this.seq++);
   }
 
-  /** Test helper: add an approved question. */
+  /** Test helper: add a published question. */
   addQuestion(q: {
     topicPath?: string;
     text?: string;
@@ -115,17 +141,32 @@ export class MemoryRepo implements Repo {
       id: `o${i + 1}`,
       text,
     }));
-    const mq: MemQuestion = {
-      id,
+    const text = q.text ?? `Question ${id}?`;
+    const v: MemVersion = {
       versionId: `v${id}`,
-      topicId: topic.id,
-      status: "APPROVED",
-      difficulty: q.difficulty ?? null,
-      text: q.text ?? `Question ${id}?`,
-      textNormalized: (q.text ?? `Question ${id}?`).toLowerCase(),
+      text,
       options,
       correctOptionId: options[q.correctIndex ?? 0]!.id,
       explanation: q.explanation ?? null,
+      assetIds: [],
+    };
+    const mq: MemQuestion = {
+      id,
+      publicId: `Q-M${id.padStart(5, "0")}`,
+      versionId: v.versionId,
+      versions: [v],
+      topicId: topic.id,
+      status: "PUBLISHED",
+      difficulty: q.difficulty ?? null,
+      title: null,
+      tags: [],
+      sourceRef: null,
+      text,
+      textNormalized: text.toLowerCase(),
+      options,
+      correctOptionId: v.correctOptionId,
+      explanation: v.explanation,
+      contentHash: `h${id}`,
       authorTg: q.authorTg ?? null,
     };
     this.questions.push(mq);
@@ -164,7 +205,7 @@ export class MemoryRepo implements Repo {
   async listCandidates(topicId: string | null): Promise<QuestionCandidate[]> {
     const topic = topicId ? this.topics.find((t) => t.id === topicId) : null;
     return this.questions
-      .filter((q) => q.status === "APPROVED")
+      .filter((q) => q.status === "PUBLISHED")
       .filter((q) => {
         if (!topic) return true;
         const qt = this.topics.find((t) => t.id === q.topicId)!;
@@ -176,18 +217,32 @@ export class MemoryRepo implements Repo {
   async getQuestionContents(versionIds: string[]): Promise<Map<string, QuestionContent>> {
     const out = new Map<string, QuestionContent>();
     for (const q of this.questions) {
-      if (!versionIds.includes(q.versionId)) continue;
-      out.set(q.versionId, {
-        questionId: q.id,
-        versionId: q.versionId,
-        topicLabel: this.topics.find((t) => t.id === q.topicId)!.name,
-        text: q.text,
-        options: q.options,
-        correctOptionId: q.correctOptionId,
-        explanation: q.explanation,
-        authorUsername: q.authorTg ? (this.users.get(q.authorTg)?.username ?? null) : null,
-        image: null,
-      });
+      for (const v of q.versions) {
+        if (!versionIds.includes(v.versionId)) continue;
+        const assets: QuestionContent["assets"] = {};
+        for (const aid of v.assetIds) {
+          const a = this.assets.find((x) => x.id === aid);
+          const bytes = a ? this.assetBytes.get(a.storageKey) : undefined;
+          if (a && bytes)
+            assets[a.ref] = {
+              dataUri: `data:${a.mime};base64,${bytes.toString("base64")}`,
+              width: a.width,
+              height: a.height,
+            };
+        }
+        out.set(v.versionId, {
+          questionId: q.id,
+          publicId: q.publicId,
+          versionId: v.versionId,
+          topicLabel: this.topics.find((t) => t.id === q.topicId)!.name,
+          text: v.text,
+          options: v.options,
+          correctOptionId: v.correctOptionId,
+          explanation: v.explanation,
+          authorUsername: q.authorTg ? (this.users.get(q.authorTg)?.username ?? null) : null,
+          assets,
+        });
+      }
     }
     return out;
   }
@@ -201,7 +256,7 @@ export class MemoryRepo implements Repo {
         .slice(-lastGames);
       for (const gid of gameIds) {
         for (const gq of this.games.get(gid)?.questions ?? []) {
-          const q = this.questions.find((x) => x.versionId === gq.versionId);
+          const q = this.questions.find((x) => x.versions.some((v) => v.versionId === gq.versionId));
           if (q) seen.add(q.id);
         }
       }
@@ -209,34 +264,154 @@ export class MemoryRepo implements Repo {
     return seen;
   }
 
-  async findDuplicates(textNormalized: string): Promise<string[]> {
-    return this.questions.filter((q) => q.textNormalized === textNormalized).map((q) => q.id);
+  async findDuplicates(
+    textNormalized: string,
+    _threshold: number,
+    excludePublicId?: string | null,
+  ): Promise<string[]> {
+    return this.questions
+      .filter(
+        (q) =>
+          q.status !== "ARCHIVED" && q.textNormalized === textNormalized && q.publicId !== excludePublicId,
+      )
+      .map((q) => q.publicId);
   }
 
-  async saveMedia(m: MediaInput): Promise<string> {
-    this.media.push(m);
-    return String(this.media.length);
+  async findQuestionByPublicId(
+    publicId: string,
+  ): Promise<{ questionId: string; contentHash: string } | null> {
+    const q = this.questions.find((x) => x.publicId === publicId);
+    return q ? { questionId: q.id, contentHash: q.contentHash } : null;
   }
 
-  async importQuestions(items: ImportItem[], _createdByTg: string | null): Promise<number> {
-    for (const it of items) {
-      const id = this.nextId();
+  async saveQuestions(items: QuestionWrite[], actorTg: string | null): Promise<QuestionWriteResult[]> {
+    // All-or-nothing like the Postgres transaction.
+    for (const it of items)
+      if (it.publicId && !this.questions.some((q) => q.publicId === it.publicId))
+        throw new Error(`question ${it.publicId} not found`);
+    return items.map((it) => {
       const options = it.options.map((text, i) => ({ id: `o${i + 1}`, text }));
-      this.questions.push({
-        id,
-        versionId: `v${id}`,
+      let q = it.publicId ? this.questions.find((x) => x.publicId === it.publicId) : undefined;
+      const created = !q;
+      if (!q) {
+        const id = this.nextId();
+        q = {
+          id,
+          publicId: `Q-M${id.padStart(5, "0")}`,
+          versionId: "",
+          versions: [],
+          topicId: it.topicId,
+          status: it.status,
+          difficulty: it.difficulty,
+          title: it.title,
+          tags: [],
+          sourceRef: it.sourceRef,
+          text: "",
+          textNormalized: "",
+          options: [],
+          correctOptionId: "",
+          explanation: null,
+          contentHash: "",
+          authorTg: it.source === "USER" ? actorTg : null,
+        };
+        this.questions.push(q);
+      }
+      const unchanged = !created && q.contentHash === it.contentHash;
+      Object.assign(q, {
         topicId: it.topicId,
-        status: "APPROVED",
+        status: it.status,
         difficulty: it.difficulty,
-        text: it.text,
-        textNormalized: it.textNormalized,
-        options,
-        correctOptionId: options[it.correctIndex]!.id,
-        explanation: it.explanation,
-        authorTg: null,
+        title: it.title,
+        tags: [...it.tags],
+        sourceRef: it.sourceRef,
       });
-    }
-    return items.length;
+      if (!unchanged) {
+        const versionId = `v${this.nextId()}`;
+        const v: MemVersion = {
+          versionId,
+          text: it.text,
+          options,
+          correctOptionId: options[it.correctIndex]!.id,
+          explanation: it.explanation,
+          assetIds: [...it.assetIds],
+        };
+        q.versions.push(v);
+        Object.assign(q, {
+          versionId,
+          text: it.text,
+          textNormalized: it.textNormalized,
+          options,
+          correctOptionId: v.correctOptionId,
+          explanation: it.explanation,
+          contentHash: it.contentHash,
+        });
+      }
+      this.audit.push({
+        actorTg,
+        action: created ? "question.create" : unchanged ? "question.update_meta" : "question.new_version",
+        entityType: "question",
+        entityId: q.publicId,
+      });
+      return { publicId: q.publicId, questionId: q.id, versionId: q.versionId, created, unchanged };
+    });
+  }
+
+  async saveAsset(a: AssetInput): Promise<{ id: string; ref: string }> {
+    const existing = this.assets.find((x) => x.sha256 === a.sha256);
+    if (existing) return { id: existing.id, ref: existing.ref };
+    const id = this.nextId();
+    const row = { ...a, id, ref: `A-M${id.padStart(5, "0")}` };
+    this.assets.push(row);
+    return { id, ref: row.ref };
+  }
+
+  async getAssetsByRef(refs: string[]): Promise<Map<string, { id: string }>> {
+    return new Map(this.assets.filter((a) => refs.includes(a.ref)).map((a) => [a.ref, { id: a.id }]));
+  }
+
+  async createImport(r: Omit<ImportRecord, "id" | "status" | "createdAt">): Promise<string> {
+    const id = this.nextId();
+    this.imports.set(id, { ...structuredClone(r), id, status: "PREVIEW", createdAt: Date.now() });
+    return id;
+  }
+
+  async getImport(id: string): Promise<ImportRecord | null> {
+    return this.imports.get(id) ?? null;
+  }
+
+  async setImportStatus(id: string, status: "COMMITTED" | "DISCARDED"): Promise<void> {
+    const r = this.imports.get(id);
+    if (r && r.status === "PREVIEW") r.status = status;
+  }
+
+  async exportQuestions(filter: ExportFilter): Promise<ExportRow[]> {
+    const topic = filter.topicId ? this.topics.find((t) => t.id === filter.topicId) : null;
+    return this.questions
+      .filter((q) => !filter.status || q.status === filter.status)
+      .filter((q) => !filter.tags?.length || q.tags.some((t) => filter.tags!.includes(t)))
+      .filter((q) => {
+        if (!topic) return true;
+        const qt = this.topics.find((t) => t.id === q.topicId)!;
+        return qt.path === topic.path || qt.path.startsWith(`${topic.path}.`);
+      })
+      .slice(0, filter.limit ?? 50000)
+      .map((q) => ({
+        publicId: q.publicId,
+        topicPath: this.topics.find((t) => t.id === q.topicId)!.path,
+        title: q.title,
+        text: q.text,
+        options: q.options.map((o) => o.text),
+        correctIndex: q.options.findIndex((o) => o.id === q.correctOptionId),
+        explanation: q.explanation,
+        difficulty: q.difficulty,
+        tags: [...q.tags].sort(),
+        sourceRef: q.sourceRef,
+        status: q.status,
+      }));
+  }
+
+  async appendAudit(e: AuditEntry): Promise<void> {
+    this.audit.push(e);
   }
 
   async getRenderCache(key: string): Promise<string | null> {

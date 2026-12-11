@@ -50,3 +50,54 @@ export const samples: Record<string, QuestionCardInput> = {
     ],
   },
 };
+
+const diagram =
+  "data:image/svg+xml;base64," +
+  Buffer.from(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="260"><rect width="600" height="260" rx="18" fill="#ffffff" stroke="#14201b" stroke-width="3"/><circle cx="150" cy="130" r="70" fill="#e9b949"/><circle cx="450" cy="130" r="70" fill="#0e7c5a"/><line x1="220" y1="130" x2="380" y2="130" stroke="#14201b" stroke-width="6"/></svg>',
+  ).toString("base64");
+
+/** Stage 2 content: tables, lists, images, Persian text. */
+export const richSamples: Record<string, QuestionCardInput> = {
+  table: {
+    number: 2,
+    total: 10,
+    topic: "Genetics",
+    text: "A cross $Aa \\times Aa$ gives the Punnett square below. Which statement is **correct**?\n\n| | **A** | **a** |\n|:-:|:-:|:-:|\n| **A** | AA | Aa |\n| **a** | Aa | aa |\n\nConsider:\n1. genotype ratio\n2. phenotype ratio (*A* dominant)",
+    options: [
+      "Genotypes 1:2:1, phenotypes 3:1",
+      "Genotypes 3:1",
+      "All offspring are $Aa$",
+      "Phenotypes 1:1",
+      "Genotypes 1:1:1:1",
+    ],
+  },
+  image: {
+    number: 4,
+    total: 5,
+    topic: "Physics",
+    text: "Two charged spheres are connected as in the diagram.\n\n![two spheres](asset:demo-1)\n\nWhat happens to the charge on each sphere?",
+    options: ["It equalises", "It doubles", "It is unchanged", "It becomes zero", "It reverses sign"],
+    assets: { "demo-1": { dataUri: diagram, width: 600, height: 260 } },
+  },
+  persian: {
+    number: 6,
+    total: 10,
+    topic: "Chemistry",
+    text: "Which gas is produced? $$\\ce{Zn + 2HCl -> ZnCl2 + H2}$$",
+    options: ["$\\ce{H2}$", "$\\ce{Cl2}$", "$\\ce{O2}$", "$\\ce{HCl}$", "$\\ce{ZnCl2}$"],
+  },
+};
+
+export const richReveals: Record<string, { correctIndex: number; explanation: string }> = {
+  table: {
+    correctIndex: 0,
+    explanation: "The square has **1 AA : 2 Aa : 1 aa**, and since *A* is dominant the phenotypes are 3 : 1.",
+  },
+  image: { correctIndex: 0, explanation: "Charge flows until both spheres are at the same potential." },
+  persian: {
+    correctIndex: 0,
+    explanation:
+      "روی با اسید کلریدریک واکنش می‌دهد و گاز هیدروژن $\\ce{H2}$ آزاد می‌شود. This is a single displacement reaction.",
+  },
+};

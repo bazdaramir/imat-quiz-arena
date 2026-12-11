@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createServer, WEBHOOK_PATH } from "../src/http/server.ts";
 import { Metrics } from "../src/metrics.ts";
-import { commandUpdate, user } from "./fake-telegram.ts";
+import { callbackUpdate, commandUpdate, user } from "./fake-telegram.ts";
 import { makeWorld } from "./setup.ts";
 
 describe("HTTP server", () => {
@@ -69,5 +69,81 @@ describe("HTTP server", () => {
     expect(w.fake.byMethod("sendMessage").at(-1)!.payload.text).toContain("Time per question: 20s");
     await w.bot.handleUpdate(commandUpdate(user(3), "/quiz", dm));
     expect(w.fake.byMethod("sendMessage").at(-1)!.payload.text).toContain("works in groups");
+  });
+});
+
+describe("admin import/export through the bot", () => {
+  const dm = { id: 1001, type: "private" };
+  const docUpdate = (fileId: string, fileName: string, caption?: string) =>
+    ({
+      update_id: Math.floor(Math.random() * 1e9),
+      message: {
+        message_id: 5,
+        date: Math.floor(Date.now() / 1000),
+        chat: dm,
+        from: user(1),
+        document: { file_id: fileId, file_unique_id: `u${fileId}`, file_name: fileName },
+        ...(caption ? { caption } : {}),
+      },
+    }) as never;
+
+  it("previews an upload, then imports it on the button press; discard and non-admins are handled", async () => {
+    const w = makeWorld();
+    const before = w.repo.questions.length;
+    w.files.set(
+      "f1",
+      Buffer.from(
+        "topic_path,text,option_1,option_2,option_3,correct_index,tags\nphysics,What is the SI unit of power?,Watt,Joule,Newton,0,units\nphysics,Broken $\\frac{1}{$,a,b,c,0,\n",
+      ),
+    );
+    await w.bot.handleUpdate(docUpdate("f1", "q.csv", "/import"));
+    const preview = w.fake.byMethod("sendMessage").at(-1)!;
+    expect(preview.payload.text).toContain("Import preview");
+    expect(preview.payload.text).toContain("New questions: 1");
+    expect(preview.payload.text).toContain("row 2 (text)");
+    expect(w.repo.questions.length).toBe(before);
+    const [commitBtn, discardBtn] = preview.payload.reply_markup.inline_keyboard[0];
+    expect(commitBtn.text).toBe("✅ Import 1");
+    // A non-admin cannot commit.
+    await w.bot.handleUpdate(callbackUpdate(user(2), commitBtn.callback_data, 1002));
+    expect(w.fake.lastToast()).toBe("Admins only.");
+    await w.bot.handleUpdate(callbackUpdate(user(1), commitBtn.callback_data, 1001));
+    expect(w.fake.byMethod("sendMessage").at(-1)!.payload.text).toContain("1 created");
+    expect(w.repo.questions.length).toBe(before + 1);
+    await w.bot.handleUpdate(callbackUpdate(user(1), discardBtn.callback_data, 1001));
+    expect(w.fake.lastToast()).toBe("This import was already handled.");
+
+    // Upload sent after /import without caption, then discarded.
+    w.files.set(
+      "f2",
+      Buffer.from(
+        JSON.stringify([
+          {
+            topic_path: "physics",
+            text: "Unit of charge?",
+            options: ["Coulomb", "Volt", "Ohm"],
+            correct_index: 0,
+          },
+        ]),
+      ),
+    );
+    await w.bot.handleUpdate(commandUpdate(user(1), "/import", dm));
+    await w.bot.handleUpdate(docUpdate("f2", "q.json"));
+    const p2 = w.fake.byMethod("sendMessage").at(-1)!;
+    await w.bot.handleUpdate(
+      callbackUpdate(user(1), p2.payload.reply_markup.inline_keyboard[0][1].callback_data, 1001),
+    );
+    expect(w.fake.byMethod("sendMessage").at(-1)!.payload.text).toBe("Import discarded. Nothing was saved.");
+    expect(w.repo.questions.length).toBe(before + 1);
+  });
+
+  it("/export sends a document and is admin-only", async () => {
+    const w = makeWorld();
+    await w.bot.handleUpdate(commandUpdate(user(1), "/export json bio", dm));
+    const doc = w.fake.byMethod("sendDocument").at(-1)!;
+    expect(doc.payload.caption).toMatch(/^📤 \d+ questions exported\.$/);
+    expect(w.repo.audit.at(-1)).toMatchObject({ action: "question.export" });
+    await w.bot.handleUpdate(commandUpdate(user(2), "/export", { id: 1002, type: "private" }));
+    expect(w.fake.byMethod("sendMessage").at(-1)!.payload.text).toBe("Admins only.");
   });
 });

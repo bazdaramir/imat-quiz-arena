@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDb } from "../src/db/client.ts";
 import { runMigrations } from "../src/db/migrate.ts";
 import { seed } from "../src/db/seed.ts";
+import { MemoryAssetStore } from "../src/assets/store.ts";
 import { importQuestionsFile } from "../src/import/importer.ts";
 import { PgRepo } from "../src/repo/pg.ts";
 import { RedisSnapshotStore } from "../src/state/snapshot.ts";
@@ -44,7 +45,7 @@ describe.skipIf(!dbUrl || !redisUrl)("e2e: Postgres + Redis", () => {
         `biology,Distinct biology question number ${i} about topic ${"xyz".repeat(i % 3)}${i}?,a${i},b${i},c${i},d${i},${i % 4}`,
       );
     const r = await importQuestionsFile(repo, Buffer.from(rows.join("\n")), "q.csv", {
-      mediaDir: "./data/test-media",
+      store: new MemoryAssetStore(),
       createdByTg: null,
       duplicateThreshold: 0.95,
     });

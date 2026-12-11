@@ -1,7 +1,7 @@
 /** Writes sample PNGs to __screens__/ for visual review (also used for PR screenshots). */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { renderQuestionCard, renderResultsCard } from "../src/index.ts";
-import { samples } from "../test/samples.ts";
+import { richReveals, richSamples, samples } from "../test/samples.ts";
 
 const reveals: Record<string, { correctIndex: number; explanation: string }> = {
   biology: {
@@ -36,6 +36,13 @@ for (const [name, q] of Object.entries(samples)) {
   const b = await renderQuestionCard({ ...q, reveal: reveals[name] ?? null });
   writeFileSync(new URL(`${name}-reveal.png`, dir), b.png);
   console.log(name, a.width, a.height, `${a.ms.toFixed(0)}ms`, a.mathErrors);
+}
+for (const [name, q] of Object.entries(richSamples)) {
+  const a = await renderQuestionCard(q);
+  writeFileSync(new URL(`${name}.png`, dir), a.png);
+  const b = await renderQuestionCard({ ...q, reveal: richReveals[name] ?? null });
+  writeFileSync(new URL(`${name}-reveal.png`, dir), b.png);
+  console.log(name, a.width, a.height, `${a.ms.toFixed(0)}ms`, a.mathErrors, b.mathErrors);
 }
 const r = await renderResultsCard({
   subtitle: "Mixed · 10 questions · 6 players",

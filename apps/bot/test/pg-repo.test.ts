@@ -6,7 +6,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { createDb } from "../src/db/client.ts";
 import { runMigrations } from "../src/db/migrate.ts";
 import { seed } from "../src/db/seed.ts";
-import { importQuestionsFile } from "../src/import/importer.ts";
+import { mkdtempSync, copyFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { MemoryAssetStore } from "../src/assets/store.ts";
+import { exportQuestions } from "../src/import/exporter.ts";
+import { commitImport, importQuestionsFile, previewImport } from "../src/import/importer.ts";
 import { PgRepo } from "../src/repo/pg.ts";
 import { buildGameSettings } from "../src/runtime/game-runtime.ts";
 import { parseGroupSettings } from "@imat/shared";
@@ -15,11 +21,33 @@ const url = process.env.DATABASE_URL_TEST;
 
 describe.skipIf(!url)("PgRepo (real Postgres)", () => {
   const { db, pool } = createDb(url ?? "postgres://invalid");
-  const repo = new PgRepo(db, "./data/test-media");
+  const store = new MemoryAssetStore();
+  const repo = new PgRepo(db, store);
+  const opts = { store, createdByTg: "777" };
 
   beforeAll(async () => {
     await pool.query("DROP SCHEMA public CASCADE; CREATE SCHEMA public;");
-    await runMigrations(pool);
+    // Apply 0001 only, add Stage 1 style data, then migrate to v2 to test the backfill.
+    const only1 = mkdtempSync(join(tmpdir(), "imat-mig-"));
+    const migDir = fileURLToPath(new URL("../migrations/", import.meta.url));
+    copyFileSync(join(migDir, "0001_init.sql"), join(only1, "0001_init.sql"));
+    expect(await runMigrations(pool, `${only1}/`)).toEqual(["0001_init.sql"]);
+    await pool.query(`INSERT INTO topics (name, slug, path) VALUES ('Legacy', 'legacy', 'legacy')`);
+    await pool.query(
+      `INSERT INTO media (sha256, mime, bytes, width, height, storage_key) VALUES ('${"a".repeat(64)}', 'image/png', 10, 2, 3, '${"a".repeat(64)}.png')`,
+    );
+    await pool.query(
+      `INSERT INTO questions (topic_id, status, source, difficulty) SELECT id, 'APPROVED', 'IMPORT', 2 FROM topics WHERE slug = 'legacy'`,
+    );
+    await pool.query(
+      `INSERT INTO questions (topic_id, status, source) SELECT id, 'RETIRED', 'IMPORT' FROM topics WHERE slug = 'legacy'`,
+    );
+    await pool.query(`INSERT INTO question_versions (question_id, version, text, text_normalized, options, correct_option_id, image_media_id)
+      SELECT q.id, 1, 'Legacy $x^2$?', 'legacy x 2', '[{"id":"o1","text":"a"},{"id":"o2","text":"b"},{"id":"o3","text":"c"}]', 'o1', (SELECT id FROM media LIMIT 1) FROM questions q`);
+    await pool.query(
+      `UPDATE questions q SET current_version_id = v.id FROM question_versions v WHERE v.question_id = q.id`,
+    );
+    expect(await runMigrations(pool)).toEqual(["0002_question_bank_v2.sql"]);
     expect(await runMigrations(pool)).toEqual([]);
     await seed(pool, "777");
     await seed(pool, "777");
@@ -36,25 +64,113 @@ describe.skipIf(!url)("PgRepo (real Postgres)", () => {
     expect(rows[0].n).toBeGreaterThan(3);
   });
 
+  it("migrates Stage 1 questions: statuses, public ids, hashes, legacy image → asset reference", async () => {
+    const { rows } = await pool.query(
+      `SELECT q.status, q.public_id, v.content_hash, v.text, (SELECT count(*)::int FROM question_version_assets a WHERE a.version_id = v.id) AS assets
+       FROM questions q JOIN question_versions v ON v.id = q.current_version_id ORDER BY q.id`,
+    );
+    expect(rows.map((r) => r.status)).toEqual(["PUBLISHED", "ARCHIVED"]);
+    expect(rows[0].public_id).toMatch(/^Q-0000[0-9A-F]{2}$/);
+    expect(rows[0].content_hash).toHaveLength(32);
+    expect(rows[0].text).toMatch(/!\[\]\(asset:A-[0-9A-F]{6}\)$/);
+    expect(rows[0].assets).toBe(1);
+    await expect(pool.query("UPDATE questions SET status = 'APPROVED'")).rejects.toThrow(
+      /questions_status_check/,
+    );
+    await pool.query(
+      "DELETE FROM question_version_assets; UPDATE questions SET current_version_id = NULL; DELETE FROM question_versions; DELETE FROM question_stats; DELETE FROM questions; DELETE FROM assets; DELETE FROM topics WHERE slug = 'legacy'",
+    );
+  });
+
   it("imports questions, filters by topic subtree and finds duplicates", async () => {
     const csv = [
       "topic_path,text,option_1,option_2,option_3,correct_index",
       "biology.genetics,Which allele is dominant in a heterozygote?,A,a,both,0",
       "chemistry,What is the formula of water?,H2O,CO2,O2,0",
     ].join("\n");
-    const report = await importQuestionsFile(repo, Buffer.from(csv), "q.csv", {
-      mediaDir: "./data/test-media",
-      createdByTg: "777",
-    });
+    const report = await importQuestionsFile(repo, Buffer.from(csv), "q.csv", opts);
+    expect(report.report.invalid).toEqual([]);
+    expect(report.report.duplicates).toEqual([]);
     expect(report.imported).toBe(2);
-    const again = await importQuestionsFile(repo, Buffer.from(csv), "q.csv", {
-      mediaDir: "./data/test-media",
-      createdByTg: "777",
-    });
-    expect(again.duplicates).toEqual([1, 2]);
+    const again = await importQuestionsFile(repo, Buffer.from(csv), "q.csv", opts);
+    expect(again.report.duplicates.map((d) => d.row)).toEqual([1, 2]);
+    expect(again.report.duplicates[0]!.matches[0]).toMatch(/^Q-[0-9A-Z]{6}$/);
     const bio = (await repo.listTopics()).find((t) => t.path === "biology")!;
     expect(await repo.listCandidates(bio.id)).toHaveLength(1);
     expect(await repo.listCandidates(null)).toHaveLength(2);
+  });
+
+  it("v2: tags, versions on update, preview/commit, export round-trip, assets and audit log", async () => {
+    const png = Buffer.from(
+      "89504e470d0a1a0a0000000d49484452000000020000000308060000009b7b2a6c0000000d4944415478da6360000002000105fbe0ff0000000049454e44ae426082",
+      "hex",
+    );
+    const json = JSON.stringify([
+      {
+        topic_path: "physics",
+        title: "Force",
+        text: "Unit of **force**?",
+        options: ["N", "J", "W"],
+        correct_index: 0,
+        tags: ["units", "si"],
+        source_ref: "textbook",
+        difficulty: 1,
+        image: `data:image/png;base64,${png.toString("base64")}`,
+      },
+    ]);
+    const { importId, report } = await previewImport(repo, Buffer.from(json), "p.json", opts);
+    expect(report).toMatchObject({ valid: 1, creates: 1 });
+    expect((await repo.exportQuestions({ tags: ["units"] })).length).toBe(0);
+    const [res] = await commitImport(repo, importId, "777");
+    expect(res!.created).toBe(true);
+    await expect(commitImport(repo, importId, "777")).rejects.toThrow(/already committed/);
+    const exported = await repo.exportQuestions({ tags: ["units"] });
+    expect(exported).toHaveLength(1);
+    expect(exported[0]).toMatchObject({
+      title: "Force",
+      tags: ["si", "units"],
+      sourceRef: "textbook",
+      status: "PUBLISHED",
+      difficulty: 1,
+      correctIndex: 0,
+    });
+    expect(exported[0]!.text).toMatch(/!\[\]\(asset:A-[0-9A-Z]{6}\)/);
+    const content = (await repo.getQuestionContents([res!.versionId])).get(res!.versionId)!;
+    expect(Object.values(content.assets)[0]).toMatchObject({ width: 2, height: 3 });
+    expect(content.publicId).toBe(res!.publicId);
+
+    // Round-trip: re-importing the export changes nothing; editing the text creates version 2.
+    const out = await exportQuestions(repo, "xlsx", { tags: ["units"] });
+    const rt = await importQuestionsFile(repo, out.data, out.fileName, opts);
+    expect(rt.report.invalid).toEqual([]);
+    expect(rt.results[0]).toMatchObject({ created: false, unchanged: true });
+    const edited = JSON.stringify([
+      {
+        ...JSON.parse(json)[0],
+        public_id: res!.publicId,
+        text: exported[0]!.text.replace("force", "force (SI)"),
+        image: undefined,
+      },
+    ]);
+    const ed = await importQuestionsFile(repo, Buffer.from(edited), "e.json", opts);
+    expect(ed.results[0]).toMatchObject({ unchanged: false });
+    const { rows } = await pool.query(
+      "SELECT version FROM question_versions v JOIN questions q ON q.id = v.question_id WHERE q.public_id = $1 ORDER BY version",
+      [res!.publicId],
+    );
+    expect(rows.map((r) => r.version)).toEqual([1, 2]);
+
+    // Audit log is append-only.
+    const audit = await pool.query("SELECT action FROM audit_log WHERE entity_id = $1 ORDER BY id", [
+      res!.publicId,
+    ]);
+    expect(audit.rows.map((r) => r.action)).toEqual([
+      "question.create",
+      "question.update_meta",
+      "question.new_version",
+    ]);
+    await expect(pool.query("DELETE FROM audit_log")).rejects.toThrow(/append-only/);
+    await expect(pool.query("UPDATE audit_log SET action = 'x'")).rejects.toThrow(/append-only/);
   });
 
   it("records a game: answers are unique, results update XP/level and seen history", async () => {

@@ -1,0 +1,13 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`rich content cards (Stage 2) > image: renders without TeX errors and stays stable 1`] = `"86316470954d7168a53aff99b5998005a91d63e0caabc2ebb9a15a93deed76eb"`;
+
+exports[`rich content cards (Stage 2) > image: renders without TeX errors and stays stable 2`] = `"266c7f9991dbe0c6af3e6ee838814b210168031f4b7f33346bf0c72afadb190f"`;
+
+exports[`rich content cards (Stage 2) > persian: renders without TeX errors and stays stable 1`] = `"1c7c03f01228276a462d09cffe8eee91f96a114e1b45952b1e7f920b4b3d067c"`;
+
+exports[`rich content cards (Stage 2) > persian: renders without TeX errors and stays stable 2`] = `"0823db96668f08572e9b26ad0a413660ccf89e14267e82b45bc57f598d91db42"`;
+
+exports[`rich content cards (Stage 2) > table: renders without TeX errors and stays stable 1`] = `"a75931945ce50babd08fb3d94c1b13105f5d13c5f116909fd154d563951352af"`;
+
+exports[`rich content cards (Stage 2) > table: renders without TeX errors and stays stable 2`] = `"00b5d4b3dd3624f66c43fdc0563e4285706c1480cb67bf2d4ac5e07913c4d115"`;

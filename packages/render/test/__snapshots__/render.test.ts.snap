@@ -1,15 +1,15 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`question cards (golden snapshots) > biology: stable SVG and a valid 1080px PNG 1`] = `"4024e01df997ed865d7dd99d291f69956d67053af1095c4e6ad384eafab5d5dc"`;
+exports[`question cards (golden snapshots) > biology: stable SVG and a valid 1080px PNG 1`] = `"d7cd2ad21cf27e888e8c8c36c4e3b901f6c8fccfffd63cf4d262d21371dae9ab"`;
 
-exports[`question cards (golden snapshots) > chemistry: stable SVG and a valid 1080px PNG 1`] = `"9b13164d7f1b27f8cca6b0bf0cde76dce9fb36a8b62bca0d8f78b5448e9b94f0"`;
+exports[`question cards (golden snapshots) > chemistry: stable SVG and a valid 1080px PNG 1`] = `"ecd7d3e45f14f11dc5f6ce78520363f5f712c45958779dc6e65302b5c6e6d373"`;
 
-exports[`question cards (golden snapshots) > logic: stable SVG and a valid 1080px PNG 1`] = `"b427f348bc0598719b5a369286e94add8e90e4da6a9f44aaabe8cd53deeaca79"`;
+exports[`question cards (golden snapshots) > logic: stable SVG and a valid 1080px PNG 1`] = `"61bdcc35256bb0f3dd8ec85cdb3674b64c11b2178cba940d4e481d08d34d4ac2"`;
 
-exports[`question cards (golden snapshots) > math: stable SVG and a valid 1080px PNG 1`] = `"10c84dcf2ca63b1601b482e776e960730c4feb2beb4c9f56ec70fddfc632b3dd"`;
+exports[`question cards (golden snapshots) > math: stable SVG and a valid 1080px PNG 1`] = `"e9cd13efcaf52dd3cab8b1a35908124cd03502326ab84965876be7cf8a7ac000"`;
 
-exports[`question cards (golden snapshots) > physics: stable SVG and a valid 1080px PNG 1`] = `"a70f3b8c68db069db2b36e877ffe9827139442aaaaf6d6207dbfbd0a34e35403"`;
+exports[`question cards (golden snapshots) > physics: stable SVG and a valid 1080px PNG 1`] = `"e76ee28184dcc96b1d14f485afe062faf2bfbf49a0801150b38a2c83ce8edf7c"`;
 
-exports[`question cards (golden snapshots) > reveal variant differs and includes the explanation 1`] = `"e47ec54adaad617f59d0364120ec43568f8d19e1a230886121558872de21f081"`;
+exports[`question cards (golden snapshots) > reveal variant differs and includes the explanation 1`] = `"9e42addff0b392618a65d6f25ae6daf133a62e5257c18ff065bacc54abcb32cb"`;
 
-exports[`results card > renders podium + table with Persian names and strips emoji 1`] = `"aa1a9f3cd9299519c64b459dfe7bedb13610c25fbe3698fea6ae73f533f2ab2e"`;
+exports[`results card > renders podium + table with Persian names and strips emoji 1`] = `"c0a1e6ef0d45b47678e7d602effaf6211218b69640fd7fdbc4c9f982c34509c0"`;

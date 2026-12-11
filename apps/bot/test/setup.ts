@@ -1,4 +1,5 @@
 import type { Bot } from "grammy";
+import { MemoryAssetStore } from "../src/assets/store.ts";
 import { createBot } from "../src/bot/handlers.ts";
 import { silentLogger } from "../src/logger.ts";
 import { Metrics } from "../src/metrics.ts";
@@ -27,6 +28,8 @@ export interface World {
   bot: Bot;
   runtime: GameRuntime;
   metrics: Metrics;
+  /** Telegram files the fake getFile/download returns, by file_id. */
+  files: Map<string, Buffer>;
 }
 
 export function makeWorld(shared?: Pick<World, "repo" | "snapshots" | "fake">): World {
@@ -40,6 +43,7 @@ export function makeWorldWith(repo: Repo, snapshotsIn?: SnapshotStore, fakeIn?: 
   const fake = fakeIn ?? new FakeTelegram();
   const metrics = new Metrics();
   const holder: { runtime?: GameRuntime } = {};
+  const files = new Map<string, Buffer>();
   const bot = createBot({
     token: "123:TEST",
     botInfo: BOT_INFO,
@@ -53,7 +57,8 @@ export function makeWorldWith(repo: Repo, snapshotsIn?: SnapshotStore, fakeIn?: 
     ownerTgId: "1001",
     defaultTz: "Asia/Tehran",
     mediaDir: "./data/test-media",
-    downloadFile: async () => Buffer.from(""),
+    assetStore: new MemoryAssetStore(),
+    downloadFile: async (fileId) => files.get(fileId) ?? Buffer.from(""),
   }) as unknown as Bot;
   fake.install(bot);
   holder.runtime = new GameRuntime({
@@ -69,7 +74,7 @@ export function makeWorldWith(repo: Repo, snapshotsIn?: SnapshotStore, fakeIn?: 
     defaultTz: "Asia/Tehran",
     rng: mulberry32(1234),
   });
-  return { repo, snapshots, fake, bot, runtime: holder.runtime, metrics };
+  return { repo, snapshots, fake, bot, runtime: holder.runtime, metrics, files };
 }
 
 export function seededRepo(n: number): MemoryRepo {

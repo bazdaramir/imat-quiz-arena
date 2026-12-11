@@ -6,7 +6,8 @@ import {
   mulberry32,
   reduce,
   selectQuestions,
-  shuffleOptions,
+  MAX_OPTION_PERMUTATIONS,
+  optionPermutation,
   TERMINAL_STATUSES,
   type GameEffect,
   type GameEvent,
@@ -301,6 +302,8 @@ export class GameRuntime {
           at,
         };
         break;
+      default:
+        return t("toast.badButton");
     }
     const effects = await this.dispatch(live, ev);
     return this.toastFor(effects, user.tgUserId, data, live);
@@ -642,9 +645,11 @@ export class GameRuntime {
         {
           questionId: p.questionId,
           versionId: p.questionVersionId,
-          optionIds: shuffleOptions(
+          // One of a few fixed orders per version, so cached cards are reused across games.
+          optionIds: optionPermutation(
+            p.questionVersionId,
             c.options.map((o) => o.id),
-            this.rng,
+            Math.floor(this.rng() * MAX_OPTION_PERMUTATIONS),
           ),
           correctOptionId: c.correctOptionId,
           topicLabel: c.topicLabel,

@@ -64,10 +64,10 @@ export function resultsCardSvg(input: ResultsCardInput): string {
     if (p) {
       const name = esc(cleanName(p.name, 14));
       parts.push(
-        `<circle cx="${s.x}" cy="${topY - 120}" r="54" fill="${s.color}"/>`,
-        `<text x="${s.x}" y="${topY - 102}" text-anchor="middle" font-size="52" font-weight="700" fill="${theme.bgFrom}" ${font}>${esc([...cleanName(p.name)][0] ?? "?")}</text>`,
-        `<text x="${s.x}" y="${topY - 40}" text-anchor="middle" font-size="32" font-weight="700" fill="${theme.text}" ${font}>${name}</text>`,
-        `<text x="${s.x}" y="${topY - 8}" text-anchor="middle" font-size="26" fill="${theme.muted}" ${font}>${fmtPts(p.points)} pts</text>`,
+        `<circle cx="${s.x}" cy="${topY - 120}" r="54" fill="${s.rank === 1 ? "url(#gold)" : s.color}"/>`,
+        `<text x="${s.x}" y="${topY - 102}" text-anchor="middle" font-size="52" font-weight="700" fill="${theme.bg}" ${font}>${esc([...cleanName(p.name)][0] ?? "?")}</text>`,
+        `<text x="${s.x}" y="${topY - 40}" text-anchor="middle" font-size="32" font-weight="700" fill="${theme.fg}" ${font}>${name}</text>`,
+        `<text x="${s.x}" y="${topY - 8}" text-anchor="middle" font-size="26" fill="${theme.fgMuted}" ${font}>${fmtPts(p.points)} pts</text>`,
       );
     }
   }
@@ -75,46 +75,46 @@ export function resultsCardSvg(input: ResultsCardInput): string {
   // Table
   let y = baseY + 80;
   parts.push(
-    `<text x="72" y="${y}" font-size="24" font-weight="700" fill="${theme.muted}" letter-spacing="2" ${font}>#</text>`,
-    `<text x="150" y="${y}" font-size="24" font-weight="700" fill="${theme.muted}" letter-spacing="2" ${font}>PLAYER</text>`,
-    `<text x="700" y="${y}" text-anchor="end" font-size="24" font-weight="700" fill="${theme.muted}" letter-spacing="2" ${font}>POINTS</text>`,
-    `<text x="860" y="${y}" text-anchor="end" font-size="24" font-weight="700" fill="${theme.muted}" letter-spacing="2" ${font}>CORRECT</text>`,
-    `<text x="1008" y="${y}" text-anchor="end" font-size="24" font-weight="700" fill="${theme.muted}" letter-spacing="2" ${font}>AVG</text>`,
+    `<text x="72" y="${y}" font-size="24" font-weight="700" fill="${theme.fgMuted}" letter-spacing="2" ${font}>#</text>`,
+    `<text x="150" y="${y}" font-size="24" font-weight="700" fill="${theme.fgMuted}" letter-spacing="2" ${font}>PLAYER</text>`,
+    `<text x="700" y="${y}" text-anchor="end" font-size="24" font-weight="700" fill="${theme.fgMuted}" letter-spacing="2" ${font}>POINTS</text>`,
+    `<text x="860" y="${y}" text-anchor="end" font-size="24" font-weight="700" fill="${theme.fgMuted}" letter-spacing="2" ${font}>CORRECT</text>`,
+    `<text x="1008" y="${y}" text-anchor="end" font-size="24" font-weight="700" fill="${theme.fgMuted}" letter-spacing="2" ${font}>AVG</text>`,
   );
   y += 24;
   for (const r of rows) {
     const rowH = 64;
     const color =
-      r.rank === 1 ? theme.gold : r.rank === 2 ? theme.silver : r.rank === 3 ? theme.bronze : theme.text;
+      r.rank === 1 ? theme.gold : r.rank === 2 ? theme.silver : r.rank === 3 ? theme.bronze : theme.fg;
     parts.push(
-      `<rect x="48" y="${y}" width="${W - 96}" height="${rowH - 8}" rx="14" fill="${theme.surface}"/>`,
+      `<rect x="48" y="${y}" width="${W - 96}" height="${rowH - 8}" rx="16" fill="${theme.surface}" stroke="${r.rank <= 3 ? color : theme.line}" stroke-opacity="${r.rank <= 3 ? 0.45 : 1}" stroke-width="2"/>`,
       `<text x="72" y="${y + 38}" font-size="28" font-weight="700" fill="${color}" ${font}>${r.rank}</text>`,
-      `<text x="150" y="${y + 38}" font-size="28" font-weight="600" fill="${theme.text}" ${font}>${esc(cleanName(r.name, 22))}</text>`,
-      `<text x="700" y="${y + 38}" text-anchor="end" font-size="28" font-weight="700" fill="${theme.text}" ${font}>${fmtPts(r.points)}</text>`,
-      `<text x="860" y="${y + 38}" text-anchor="end" font-size="28" fill="${theme.muted}" ${font}>${r.correct}/${r.total}</text>`,
-      `<text x="1008" y="${y + 38}" text-anchor="end" font-size="28" fill="${theme.muted}" ${font}>${fmtSec(r.avgMs)}</text>`,
+      `<text x="150" y="${y + 38}" font-size="28" font-weight="600" fill="${theme.fg}" ${font}>${esc(cleanName(r.name, 22))}</text>`,
+      `<text x="700" y="${y + 38}" text-anchor="end" font-size="28" font-weight="700" fill="${theme.fg}" ${font}>${fmtPts(r.points)}</text>`,
+      `<text x="860" y="${y + 38}" text-anchor="end" font-size="28" fill="${theme.fgMuted}" ${font}>${r.correct}/${r.total}</text>`,
+      `<text x="1008" y="${y + 38}" text-anchor="end" font-size="28" fill="${theme.fgMuted}" ${font}>${fmtSec(r.avgMs)}</text>`,
     );
     y += rowH;
   }
   if (extra > 0) {
     parts.push(
-      `<text x="${W / 2}" y="${y + 30}" text-anchor="middle" font-size="26" fill="${theme.muted}" ${font}>+${extra} more</text>`,
+      `<text x="${W / 2}" y="${y + 30}" text-anchor="middle" font-size="26" fill="${theme.fgMuted}" ${font}>+${extra} more</text>`,
     );
     y += 50;
   }
   const H = y + 90;
   parts.push(
-    `<text x="${W / 2}" y="${H - 40}" text-anchor="middle" font-size="24" font-weight="700" letter-spacing="2" fill="${theme.muted}" ${font}>IMAT QUIZ ARENA</text>`,
+    `<text x="${W / 2}" y="${H - 40}" text-anchor="middle" font-size="24" font-weight="700" letter-spacing="3" fill="${theme.gold}" ${font}>IMAT QUIZ ARENA</text>`,
   );
 
   const header = [
-    `<text x="${W / 2}" y="120" text-anchor="middle" font-size="64" font-weight="700" fill="${theme.text}" ${font}>${esc(input.title ?? "Final Results")}</text>`,
-    `<text x="${W / 2}" y="172" text-anchor="middle" font-size="30" fill="${theme.accent}" ${font}>${esc(input.subtitle)}</text>`,
+    `<text x="${W / 2}" y="120" text-anchor="middle" font-size="68" font-weight="500" letter-spacing="-2" fill="${theme.fg}" ${font}>${esc(input.title ?? "Final Results")}</text>`,
+    `<text x="${W / 2}" y="172" text-anchor="middle" font-size="30" fill="${theme.gold}" ${font}>${esc(input.subtitle)}</text>`,
   ];
 
   return [
     `<svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}">`,
-    `<defs><linearGradient id="bg" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="${theme.bgFrom}"/><stop offset="1" stop-color="${theme.bgTo}"/></linearGradient></defs>`,
+    `<defs><linearGradient id="bg" x1="0" y1="0" x2="0.4" y2="1"><stop offset="0" stop-color="${theme.bg}"/><stop offset="1" stop-color="${theme.bg2}"/></linearGradient><linearGradient id="gold" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#F7D774"/><stop offset="0.45" stop-color="#E9B949"/><stop offset="1" stop-color="#B97B12"/></linearGradient></defs>`,
     `<rect width="${W}" height="${H}" fill="url(#bg)"/>`,
     ...header,
     ...parts,

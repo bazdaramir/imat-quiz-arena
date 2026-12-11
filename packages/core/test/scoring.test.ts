@@ -152,3 +152,20 @@ describe("Q4 selection", () => {
     expect(shuffle([], mulberry32(1))).toEqual([]);
   });
 });
+
+describe("option permutations", () => {
+  it("are deterministic, valid and limited to 4 distinct orders per version", async () => {
+    const { optionPermutation, MAX_OPTION_PERMUTATIONS } = await import("../src/index.ts");
+    const ids = ["o1", "o2", "o3", "o4", "o5"];
+    const seen = new Set<string>();
+    for (let k = -3; k < 20; k++) {
+      const p = optionPermutation("v42", ids, k);
+      expect([...p].sort()).toEqual(ids);
+      seen.add(p.join());
+    }
+    expect(seen.size).toBeLessThanOrEqual(MAX_OPTION_PERMUTATIONS);
+    expect(seen.size).toBeGreaterThan(1);
+    expect(optionPermutation("v42", ids, 1)).toEqual(optionPermutation("v42", ids, 5));
+    expect(optionPermutation("v42", ids, 0)).not.toEqual(optionPermutation("v43", ids, 0));
+  });
+});

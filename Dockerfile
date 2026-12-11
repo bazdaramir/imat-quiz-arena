@@ -10,6 +10,7 @@ COPY apps/bot/package.json apps/bot/
 COPY packages/core/package.json packages/core/
 COPY packages/render/package.json packages/render/
 COPY packages/shared/package.json packages/shared/
+COPY packages/content/package.json packages/content/
 RUN pnpm install --frozen-lockfile --prod=false
 
 FROM deps AS app

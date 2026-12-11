@@ -21,6 +21,8 @@ const schema = z.object({
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
   PORT: z.coerce.number().int().default(3000),
   MEDIA_DIR: z.string().default("./data/media"),
+  RENDER_THREADS: z.coerce.number().int().min(1).max(16).default(2),
+  RENDER_TIMEOUT_MS: z.coerce.number().int().min(500).max(30_000).default(3000),
 });
 
 export type Config = z.infer<typeof schema>;

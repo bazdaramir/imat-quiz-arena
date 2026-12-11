@@ -1,0 +1,24 @@
+{
+  "name": "@imat/content",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Question content format: safe Markdown subset + LaTeX/mhchem → validated AST, plain-text fallback.",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "vitest run",
+    "test:coverage": "vitest run --coverage"
+  },
+  "dependencies": {
+    "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0",
+    "remark-parse": "11.0.0",
+    "unified": "11.0.5"
+  },
+  "devDependencies": {
+    "@types/mdast": "^4.0.4"
+  }
+}

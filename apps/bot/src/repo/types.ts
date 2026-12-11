@@ -18,16 +18,112 @@ export interface TopicRow {
   label: string;
 }
 
+export interface CardImageData {
+  dataUri: string;
+  width: number;
+  height: number;
+}
+
+export type QuestionStatus = "DRAFT" | "PUBLISHED" | "ARCHIVED";
+export type QuestionSource = "ADMIN" | "USER" | "IMPORT";
+export type ContentLang = "en" | "fa" | "mixed";
+
 export interface QuestionContent {
   questionId: string;
+  publicId: string;
   versionId: string;
   topicLabel: string;
+  /** Markdown + LaTeX source. */
   text: string;
   options: { id: string; text: string }[];
   correctOptionId: string;
   explanation: string | null;
   authorUsername: string | null;
-  image: { dataUri: string; width: number; height: number } | null;
+  /** Images referenced from the content, keyed by asset ref. */
+  assets: Record<string, CardImageData>;
+}
+
+/** Create (publicId = null) or update a question. A new version is written only when content changed. */
+export interface QuestionWrite {
+  publicId: string | null;
+  topicId: string;
+  title: string | null;
+  text: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string | null;
+  difficulty: number | null;
+  tags: string[];
+  sourceRef: string | null;
+  status: QuestionStatus;
+  source: QuestionSource;
+  lang: ContentLang;
+  /** Asset ids (database ids) referenced by the content. */
+  assetIds: string[];
+  textNormalized: string;
+  contentHash: string;
+  changeNote: string | null;
+}
+
+export interface QuestionWriteResult {
+  publicId: string;
+  questionId: string;
+  versionId: string;
+  created: boolean;
+  /** True when an update had identical content (no new version). */
+  unchanged: boolean;
+}
+
+export interface AssetInput {
+  sha256: string;
+  mime: string;
+  bytes: number;
+  width: number;
+  height: number;
+  storageKey: string;
+  storage: "local" | "s3";
+  uploadedByTg: string | null;
+}
+
+export interface ImportRecord {
+  id: string;
+  fileName: string;
+  format: "csv" | "json" | "xlsx";
+  status: "PREVIEW" | "COMMITTED" | "DISCARDED";
+  report: unknown;
+  items: QuestionWrite[];
+  uploadedByTg: string | null;
+  createdAt: number;
+}
+
+export interface ExportFilter {
+  topicId?: string | null;
+  status?: QuestionStatus | null;
+  tags?: string[];
+  limit?: number;
+}
+
+export interface ExportRow {
+  publicId: string;
+  topicPath: string;
+  title: string | null;
+  text: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string | null;
+  difficulty: number | null;
+  tags: string[];
+  sourceRef: string | null;
+  status: QuestionStatus;
+}
+
+export interface AuditEntry {
+  actorTg: string | null;
+  action: string;
+  entityType: string;
+  entityId: string;
+  before?: unknown;
+  after?: unknown;
 }
 
 export type AdminRole = "OWNER" | "ADMIN" | "MODERATOR";
@@ -49,26 +145,6 @@ export interface XpUpdate {
   xp: number;
   level: number;
   prevLevel: number;
-}
-
-export interface ImportItem {
-  topicId: string;
-  text: string;
-  textNormalized: string;
-  options: string[];
-  correctIndex: number;
-  explanation: string | null;
-  difficulty: number | null;
-  imageMediaId: string | null;
-}
-
-export interface MediaInput {
-  sha256: string;
-  mime: string;
-  bytes: number;
-  width: number;
-  height: number;
-  storageKey: string;
 }
 
 export interface UserSummary {
@@ -108,9 +184,21 @@ export interface Repo {
   listCandidates(topicId: string | null): Promise<QuestionCandidate[]>;
   getQuestionContents(versionIds: string[]): Promise<Map<string, QuestionContent>>;
   recentSeenQuestionIds(tgUserIds: string[], lastGames: number): Promise<Set<string>>;
-  findDuplicates(textNormalized: string, threshold: number): Promise<string[]>;
-  saveMedia(m: MediaInput): Promise<string>;
-  importQuestions(items: ImportItem[], createdByTg: string | null): Promise<number>;
+  /** Public ids of PUBLISHED/DRAFT questions whose normalized text is similar (pg_trgm). */
+  findDuplicates(
+    textNormalized: string,
+    threshold: number,
+    excludePublicId?: string | null,
+  ): Promise<string[]>;
+  findQuestionByPublicId(publicId: string): Promise<{ questionId: string; contentHash: string } | null>;
+  saveQuestions(items: QuestionWrite[], actorTg: string | null): Promise<QuestionWriteResult[]>;
+  saveAsset(a: AssetInput): Promise<{ id: string; ref: string }>;
+  getAssetsByRef(refs: string[]): Promise<Map<string, { id: string }>>;
+  createImport(r: Omit<ImportRecord, "id" | "status" | "createdAt">): Promise<string>;
+  getImport(id: string): Promise<ImportRecord | null>;
+  setImportStatus(id: string, status: "COMMITTED" | "DISCARDED"): Promise<void>;
+  exportQuestions(filter: ExportFilter): Promise<ExportRow[]>;
+  appendAudit(e: AuditEntry): Promise<void>;
 
   getRenderCache(key: string): Promise<string | null>;
   setRenderCache(key: string, fileId: string): Promise<void>;

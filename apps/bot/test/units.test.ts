@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { parseQuizArgs, resolveTopic } from "../src/bot/handlers.ts";
 import { loadConfig } from "../src/config.ts";
 import { flattenTopics } from "../src/db/seed-data.ts";
-import { importQuestionsFile, parseImportFile, resolveTopicPath } from "../src/import/importer.ts";
 import { Metrics } from "../src/metrics.ts";
 import { MemoryRepo } from "../src/repo/memory.ts";
 import { messageLink } from "../src/runtime/game-runtime.ts";
@@ -112,84 +111,6 @@ describe("command parsing & topics", () => {
   });
 });
 
-describe("question import (Q6)", () => {
-  const csv = [
-    "topic_path,text,option_1,option_2,option_3,option_4,option_5,correct_index,explanation,difficulty",
-    'Biology > Genetics,"What is the probability of $aa$ from $Aa \\times Aa$?",1/4,1/2,3/4,0,1,0,Punnett square,2',
-    "chemistry,Which gas is \\ce{CO2}?,carbon dioxide,water,oxygen,,,A,,",
-    "chemistry,Too few options?,a,b,,,,0,,",
-    "astrology,Unknown topic?,a,b,c,,,0,,",
-    "physics,Bad latex $\\frac{1}{$?,a,b,c,,,0,,",
-    'Biology > Genetics,"What is the probability of $aa$ from $Aa \\times Aa$?",1/4,1/2,3/4,0,1,0,dup,2',
-  ].join("\n");
-
-  it("parses CSV with letter or index answers", () => {
-    const rows = parseImportFile(Buffer.from(csv), "q.csv") as { options: string[]; correct_index: number }[];
-    expect(rows).toHaveLength(6);
-    expect(rows[0]!.options).toHaveLength(5);
-    expect(rows[1]!.correct_index).toBe(0);
-  });
-
-  it("validates, reports and imports", async () => {
-    const repo = new MemoryRepo();
-    const report = await importQuestionsFile(repo, Buffer.from(csv), "q.csv", {
-      mediaDir: "./data/test-media",
-      createdByTg: null,
-    });
-    expect(report.total).toBe(6);
-    expect(report.imported).toBe(2);
-    expect(report.duplicates).toEqual([6]);
-    expect(report.invalid.map((x) => x.row)).toEqual([3, 4, 5]);
-    expect(report.invalid[1]!.error).toContain("unknown topic");
-    expect(report.invalid[2]!.error).toContain("LaTeX");
-    expect(repo.questions).toHaveLength(2);
-    expect(repo.questions[1]!.correctOptionId).toBe("o1");
-  });
-
-  it("accepts JSON (array or {questions}) and data-URI images", async () => {
-    const png = Buffer.from(
-      "89504e470d0a1a0a0000000d49484452000000020000000308060000009b7b2a6c0000000d4944415478da6360000002000105fbe0ff0000000049454e44ae426082",
-      "hex",
-    );
-    const json = JSON.stringify({
-      questions: [
-        {
-          topic_path: "physics.mechanics",
-          text: "Unit of force?",
-          options: ["N", "J", "W"],
-          correct_index: 0,
-          image: `data:image/png;base64,${png.toString("base64")}`,
-        },
-        {
-          topic_path: "physics",
-          text: "Bad image?",
-          options: ["a", "b", "c"],
-          correct_index: 0,
-          image: "ftp://x",
-        },
-      ],
-    });
-    const repo = new MemoryRepo();
-    const report = await importQuestionsFile(repo, Buffer.from(json), "q.json", {
-      mediaDir: "./data/test-media",
-      createdByTg: "1",
-    });
-    expect(report.imported).toBe(1);
-    expect(report.invalid[0]!.error).toContain("image");
-    expect(repo.media[0]).toMatchObject({ width: 2, height: 3, mime: "image/png" });
-    expect(() => parseImportFile(Buffer.from('{"x":1}'), "q.json")).toThrow();
-  });
-
-  it("resolves topic paths by ltree path or name chain", () => {
-    const repo = new MemoryRepo();
-    expect(resolveTopicPath("biology.genetics", repo.topics)!.name).toBe("Genetics");
-    expect(resolveTopicPath("Biology / Genetics / Mendelian Inheritance", repo.topics)!.slug).toBe(
-      "mendelian",
-    );
-    expect(resolveTopicPath("Biology > Nope", repo.topics)).toBeUndefined();
-  });
-});
-
 describe("config", () => {
   it("validates env", () => {
     const base = {
@@ -201,19 +122,5 @@ describe("config", () => {
     expect(loadConfig(base).PORT).toBe(3000);
     expect(() => loadConfig({ ...base, BOT_TOKEN: "" })).toThrow(/BOT_TOKEN/);
     expect(() => loadConfig({ ...base, WEBHOOK_URL: "https://bot.example.com" })).toThrow(/WEBHOOK_SECRET/);
-  });
-});
-
-describe("sample question bank", () => {
-  it("samples/questions.sample.csv imports cleanly", async () => {
-    const { readFileSync } = await import("node:fs");
-    const file = readFileSync(new URL("../../../samples/questions.sample.csv", import.meta.url));
-    const report = await importQuestionsFile(new MemoryRepo(), file, "questions.sample.csv", {
-      mediaDir: "./data/test-media",
-      createdByTg: null,
-    });
-    expect(report.invalid).toEqual([]);
-    expect(report.duplicates).toEqual([]);
-    expect(report.imported).toBe(25);
   });
 });

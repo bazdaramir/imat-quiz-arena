@@ -9,7 +9,9 @@ import { createServer, WEBHOOK_PATH } from "./http/server.ts";
 import { createLogger } from "./logger.ts";
 import { Metrics } from "./metrics.ts";
 import { PgRepo } from "./repo/pg.ts";
-import { CardService, defaultRenderer } from "./runtime/cards.ts";
+import { RenderPool } from "@imat/render";
+import { LocalAssetStore } from "./assets/store.ts";
+import { CardService, poolRenderer } from "./runtime/cards.ts";
 import { GameRuntime } from "./runtime/game-runtime.ts";
 import { RedisSnapshotStore } from "./state/snapshot.ts";
 import { OutboundQueue } from "./telegram/outbound-queue.ts";
@@ -24,9 +26,13 @@ if (applied.length) log.info({ applied }, "migrations applied");
 await seed(pool, config.OWNER_TG_ID);
 
 const redis = new Redis(config.REDIS_URL, { maxRetriesPerRequest: 3 });
-const repo = new PgRepo(db, config.MEDIA_DIR);
+const assetStore = new LocalAssetStore(config.MEDIA_DIR);
+const repo = new PgRepo(db, assetStore);
+// Rendering runs in worker threads with a per-card time limit (SECURITY-REVIEW S3).
+const renderPool = new RenderPool({ size: config.RENDER_THREADS, timeoutMs: config.RENDER_TIMEOUT_MS });
+await renderPool.warmup();
 const queue = new OutboundQueue(undefined, metrics);
-const cards = new CardService(repo, defaultRenderer, log, metrics);
+const cards = new CardService(repo, poolRenderer(renderPool), log, metrics);
 
 // eslint-disable-next-line prefer-const
 let runtime: GameRuntime;
@@ -42,6 +48,7 @@ const bot = createBot({
   ownerTgId: config.OWNER_TG_ID,
   defaultTz: config.DEFAULT_TZ,
   mediaDir: config.MEDIA_DIR,
+  assetStore,
   downloadFile: async (fileId) => {
     const file = await bot.api.getFile(fileId);
     const res = await fetch(`https://api.telegram.org/file/bot${config.BOT_TOKEN}/${file.file_path}`);
@@ -96,7 +103,12 @@ const server = createServer({
       () => false,
     ),
   }),
-  gauges: () => ({ active_games: runtime.activeCount }),
+  gauges: () => ({
+    active_games: runtime.activeCount,
+    render_queue: renderPool.queueLength,
+    render_timeouts: renderPool.stats.timeouts,
+    render_worker_restarts: renderPool.stats.restarts,
+  }),
 });
 await server.listen({ host: "0.0.0.0", port: config.PORT });
 
@@ -120,6 +132,7 @@ const shutdown = async (signal: string) => {
   await bot.stop().catch(() => undefined);
   await runtime.idle();
   await server.close();
+  await renderPool.close();
   await redis.quit();
   await pool.end();
   process.exit(0);

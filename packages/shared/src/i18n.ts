@@ -75,6 +75,15 @@ export const en = {
   "admin.only": "Admins only.",
   "import.prompt":
     "Send the CSV or JSON file now (or send it with the caption /import). See docs/IMPORT-FORMAT.md for the format.",
+  "import.preview":
+    "📥 <b>Import preview</b> ({format})\nRows: {total}\nNew questions: {creates}\nUpdates: {updates}\nRows with errors: {invalid}\nDuplicates skipped: {duplicates}\n\nNothing is saved until you press Import.",
+  "import.btn.commit": "✅ Import {n}",
+  "import.btn.discard": "✖️ Discard",
+  "import.committing": "Importing…",
+  "import.committed": "✅ Import done: {created} created, {updated} updated, {unchanged} unchanged.",
+  "import.discarded": "Import discarded. Nothing was saved.",
+  "import.gone": "This import was already handled.",
+  "export.done": "📤 {n} questions exported.",
   "import.report":
     "📥 Import report\nRows: {total}\nImported: {imported}\nSkipped (invalid): {invalid}\nSkipped (duplicates): {duplicates}{errors}",
   "import.failed": "Import failed: {error}",

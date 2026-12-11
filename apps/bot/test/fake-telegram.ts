@@ -166,7 +166,10 @@ export function callbackUpdate(
       message: {
         message_id: 1,
         date: Math.floor(Date.now() / 1000),
-        chat: { id: chatId, type: "supergroup", title: GROUP.title },
+        chat:
+          chatId < 0
+            ? { id: chatId, type: "supergroup", title: GROUP.title }
+            : { id: chatId, type: "private", first_name: "x" },
       },
     },
   } as Update;

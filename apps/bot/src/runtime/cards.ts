@@ -1,4 +1,5 @@
 import {
+  type RenderPool,
   renderQuestionCard,
   renderResultsCard,
   questionCardKey,
@@ -16,6 +17,15 @@ export interface Renderer {
   results(input: ResultsCardInput): Promise<{ png: Buffer }>;
 }
 
+/** Renders in the bounded worker pool (production): time/heap limits, never blocks the event loop. */
+export function poolRenderer(pool: RenderPool): Renderer {
+  return {
+    question: (i) => pool.renderQuestion(i),
+    results: (i) => pool.renderResults(i),
+  };
+}
+
+/** In-process renderer (tests and scripts). */
 export const defaultRenderer: Renderer = {
   question: (i) => renderQuestionCard(i),
   results: (i) => renderResultsCard(i),
@@ -118,7 +128,7 @@ export class CardService {
         topic: content.topicLabel,
         text: content.text,
         options: ref.optionIds.map((id) => byId.get(id) ?? "?"),
-        image: content.image,
+        assets: content.assets,
         author: content.authorUsername,
         reveal:
           variant === "reveal"

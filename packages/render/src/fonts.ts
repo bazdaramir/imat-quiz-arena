@@ -6,7 +6,7 @@ import { inflateSync } from "node:zlib";
 
 const require = createRequire(import.meta.url);
 
-function fontFile(pkg: string, file: string): Buffer {
+export function fontFile(pkg: string, file: string): Buffer {
   const pkgJson = require.resolve(`${pkg}/package.json`);
   return readFileSync(pkgJson.replace(/package\.json$/, `files/${file}`));
 }
@@ -15,7 +15,7 @@ export interface SatoriFont {
   name: string;
   data: Buffer;
   weight: 400 | 600 | 700;
-  style: "normal";
+  style: "normal" | "italic";
 }
 
 let satoriFonts: SatoriFont[] | null = null;
@@ -33,6 +33,14 @@ export function getSatoriFonts(): SatoriFont[] {
         style: "normal",
       });
     }
+  }
+  for (const w of [400, 600, 700] as const) {
+    out.push({
+      name: "Inter",
+      data: fontFile("@fontsource/inter", `inter-latin-${w}-italic.woff`),
+      weight: w,
+      style: "italic",
+    });
   }
   out.push({
     name: "Noto Sans Math",
