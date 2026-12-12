@@ -59,3 +59,11 @@ Append-only, dated. Each entry: decision → why. Revisit with the client via `O
 44. **Minimum activity before submitting** is not enforced yet (Solo Practice does not exist); daily/open limits and the rejection cooldown are. Draft expiry (30 days) is a setting but no clean-up job runs yet.
 45. **Wizard buttons are exempt from the game-button rate limit**; instead preview rendering is throttled to once per 3 s per user.
 46. **The dashboard is a static React build served by the bot** at `/admin` (Caddy proxies `/admin*` and `/api/*`), so no extra server or domain is needed.
+
+## 2026-12-12 — Vercel test deployment, solo modes, question bank UI
+
+47. **Serverless mode** (`distributed` runtime option): a Redis lock per chat, the game is loaded from its snapshot for each update/timer and dropped afterwards; timers are QStash calls to `/api/tick` (signature verified). Overdue timers are applied on the next interaction; games idle for 15 minutes are aborted. The long-running server mode is unchanged.
+48. **Vercel build** uses the Build Output API (`scripts/build-vercel.mjs`): our TypeScript is bundled with esbuild, third-party packages are installed beside it with npm. Production builds also run migrations, seed, import the sample bank if empty and set the webhook. Images are stored in Postgres (`asset_blobs`).
+49. **Secrets**: `WEBHOOK_SECRET` and `CALLBACK_HMAC_SECRET` default to values derived from the bot token (serverless only).
+50. **Practice**: private chat, no timer, +2 XP only on the first attempt of a question per day if correct. **Daily challenge**: 5 questions fixed per Europe/Rome day, one attempt, speed scoring over 30 s, XP 5 per correct + 20 for finishing. Neither writes `answers` rows (Stage 7 analytics will need that).
+51. **Leaderboards** are text for now: group points (week / all time) and global XP. `/top` tiers, seasons and ranked rating are not built.

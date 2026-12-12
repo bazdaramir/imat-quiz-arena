@@ -125,6 +125,8 @@ export class CardService {
       const { png } = await this.renderer.question({
         number: n,
         total,
+        // total 0 = solo practice (no game counter).
+        label: total === 0 ? "Practice" : undefined,
         topic: content.topicLabel,
         text: content.text,
         options: ref.optionIds.map((id) => byId.get(id) ?? "?"),

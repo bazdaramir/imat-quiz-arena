@@ -59,9 +59,44 @@ export const api = {
   submission: (id: string) => request<SubmissionDetail>("GET", `/submissions/${encodeURIComponent(id)}`),
   act: (id: string, body: ActionBody) =>
     request<ActionResult>("POST", `/submissions/${encodeURIComponent(id)}/actions`, body),
+  questions: (q: string, status: string) =>
+    request<{ items: QuestionSummary[] }>(
+      "GET",
+      `/questions?q=${encodeURIComponent(q)}${status ? `&status=${status}` : ""}`,
+    ),
+  question: (id: string) => request<QuestionDetail>("GET", `/questions/${encodeURIComponent(id)}`),
+  saveQuestion: (
+    id: string,
+    body: { payload: Payload; status: string; title: string | null; tags: string[] },
+  ) => request<{ ok: true; unchanged: boolean }>("PUT", `/questions/${encodeURIComponent(id)}`, body),
+  questionCardUrl: (id: string, variant: "question" | "reveal", v: number) =>
+    `/api/v1/questions/${encodeURIComponent(id)}/card.png?variant=${variant}&r=${v}`,
   cardUrl: (id: string, variant: "question" | "reveal", revision: number) =>
     `/api/v1/submissions/${encodeURIComponent(id)}/card.png?variant=${variant}&r=${revision}`,
 };
+
+export interface QuestionSummary {
+  publicId: string;
+  topicPath: string;
+  status: string;
+  difficulty: number | null;
+  tags: string[];
+  snippet: string;
+}
+
+export interface QuestionDetail {
+  publicId: string;
+  topicId: string | null;
+  title: string | null;
+  text: string;
+  options: string[];
+  correctIndex: number;
+  explanation: string | null;
+  difficulty: number | null;
+  tags: string[];
+  sourceRef: string | null;
+  status: string;
+}
 
 export interface Topic {
   id: string;

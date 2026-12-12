@@ -19,6 +19,7 @@
     "@imat/core": "workspace:*",
     "@imat/render": "workspace:*",
     "@imat/shared": "workspace:*",
+    "@upstash/qstash": "^2.13.0",
     "csv-parse": "^7.0.3",
     "drizzle-orm": "^0.45.4",
     "exceljs": "4.4.0",

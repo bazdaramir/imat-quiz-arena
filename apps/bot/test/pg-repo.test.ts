@@ -47,7 +47,11 @@ describe.skipIf(!url)("PgRepo (real Postgres)", () => {
     await pool.query(
       `UPDATE questions q SET current_version_id = v.id FROM question_versions v WHERE v.question_id = q.id`,
     );
-    expect(await runMigrations(pool)).toEqual(["0002_question_bank_v2.sql", "0003_contributions.sql"]);
+    expect(await runMigrations(pool)).toEqual([
+      "0002_question_bank_v2.sql",
+      "0003_contributions.sql",
+      "0004_serverless_and_modes.sql",
+    ]);
     expect(await runMigrations(pool)).toEqual([]);
     await seed(pool, "777");
     await seed(pool, "777");
@@ -343,5 +347,35 @@ describe.skipIf(!url)("Stage 3 on real Postgres: submissions, sessions, notifica
     await repo.touchSession("s1", Date.now() + 120_000);
     await repo.deleteUserSessions("502");
     expect(await repo.getSession("s1")).toBeNull();
+  });
+});
+
+describe.skipIf(!url)("leaderboards, daily results and DB asset store on real Postgres", () => {
+  const { db, pool } = createDb(url ?? "postgres://invalid");
+  const repo = new PgRepo(db, new MemoryAssetStore());
+  afterAll(() => pool.end());
+
+  it("works", async () => {
+    await repo.upsertUser({ tgUserId: "601", firstName: "Top" });
+    await repo.awardXp("601", 500, "X", { type: "t", id: "lb" }, () => 3);
+    expect((await repo.xpLeaderboard(5))[0]).toMatchObject({ tg: "601", points: 500 });
+    expect(await repo.xpRank("601")).toBe(1);
+    expect(await repo.groupLeaderboard("-1001", null, 5)).toEqual(expect.any(Array));
+    expect(await repo.groupLeaderboard("-1001", Date.now() - 1000, 5)).toEqual(expect.any(Array));
+    const r = { points: 900, correct: 1, total: 5, totalMs: 4000 };
+    expect(await repo.saveDailyResult("2026-12-12", "601", r)).toBe(true);
+    expect(await repo.saveDailyResult("2026-12-12", "601", r)).toBe(false);
+    expect(await repo.getDailyResult("2026-12-12", "601")).toEqual(r);
+    expect((await repo.dailyLeaderboard("2026-12-12", 5))[0]).toMatchObject({ tg: "601", points: 900 });
+    expect(
+      (await repo.exportQuestions({ search: "momentum", newestFirst: true, limit: 5 })).length,
+    ).toBeGreaterThan(0);
+    const { PgAssetStore } = await import("../src/assets/store.ts");
+    const store = new PgAssetStore(pool);
+    const key = `${"b".repeat(64)}.png`;
+    await store.put(key, Buffer.from("abc"), "image/png");
+    await store.put(key, Buffer.from("abc"), "image/png");
+    expect((await store.get(key))!.toString()).toBe("abc");
+    expect(await store.get(`${"c".repeat(64)}.png`)).toBeNull();
   });
 });

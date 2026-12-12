@@ -13,6 +13,8 @@ export interface QuestionCardInput {
   /** Optional image as a data URI (png/jpeg/svg) with its pixel size. */
   image?: { dataUri: string; width: number; height: number } | null;
   author?: string | null;
+  /** Replaces the "Q3 / 10" counter (e.g. "Practice"). */
+  label?: string;
   /** Images referenced from the content as ![alt](asset:ID). */
   assets?: Record<string, CardImage>;
   /** Reveal variant: index of the correct option in display order, plus an optional explanation. */
@@ -65,7 +67,7 @@ export function questionCardTree(q: QuestionCardInput): { el: El; mathErrors: st
         borderRadius: 999,
         letterSpacing: 1,
       },
-      `Q${q.number} / ${q.total}`,
+      q.label ?? `Q${q.number} / ${q.total}`,
     ),
   );
 
@@ -80,7 +82,7 @@ export function questionCardTree(q: QuestionCardInput): { el: El; mathErrors: st
       fontWeight: 600,
       letterSpacing: 2,
     },
-    `QUESTION ${q.number} OF ${q.total}`,
+    q.label ? "QUESTION" : `QUESTION ${q.number} OF ${q.total}`,
   );
 
   const question = richText(q.text, {

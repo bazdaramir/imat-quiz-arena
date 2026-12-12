@@ -39,6 +39,7 @@ export interface WizardDeps {
   repo: Repo;
   contrib: ContributionService;
   secret: string;
+  botUsername: () => string;
   log: Logger;
   renderPreview: (input: QuestionCardInput) => Promise<Buffer>;
   downloadFile?: (fileId: string) => Promise<Buffer>;
@@ -59,6 +60,9 @@ export class SubmissionWizard {
 
   menuKeyboard(): InlineKeyboard {
     return new InlineKeyboard()
+      .url("🎯 Practice", `https://t.me/${this.d.botUsername()}?start=practice`)
+      .url("📅 Daily", `https://t.me/${this.d.botUsername()}?start=daily`)
+      .row()
       .text(t("menu.suggest"), this.cb("new"))
       .row()
       .text(t("menu.mine"), this.cb("mys"))

@@ -13,11 +13,21 @@ import { signCallback, verifyCallback } from "../telegram/callback.ts";
 import { displayName } from "../telegram/texts.ts";
 import type { QuestionCardInput } from "@imat/render";
 import { ContributionService } from "../contrib/service.ts";
+import type { Kv } from "../state/kv.ts";
 import { SubmissionWizard } from "./wizard.ts";
+import { PlayService } from "../play/service.ts";
+import { CardService, defaultRenderer } from "../runtime/cards.ts";
+import { MemoryKv } from "../state/kv.ts";
 
 export interface BotDeps {
   token: string;
   botInfo?: BotFullInfo;
+  /** Bot API root (tests / local fake server). */
+  apiRoot?: string;
+  /** Session store for practice and daily challenge (default: in memory). */
+  kv?: Kv;
+  /** Card service for practice and daily questions. */
+  cards?: CardService;
   runtime: GameRuntime;
   repo: Repo;
   log: Logger;
@@ -107,11 +117,27 @@ export function parseQuizArgs(text: string): { count?: number; topic: string; ba
 }
 
 export function createBot(d: BotDeps): Bot<Ctx> {
-  const bot = new Bot<Ctx>(d.token, d.botInfo ? { botInfo: d.botInfo } : {});
+  const bot = new Bot<Ctx>(d.token, {
+    ...(d.botInfo ? { botInfo: d.botInfo } : {}),
+    ...(d.apiRoot ? { client: { apiRoot: d.apiRoot } } : {}),
+  });
   const adminCache = new Map<string, { ok: boolean; at: number }>();
   const seenUsers = new Map<string, number>();
   const rate = new Map<string, { n: number; since: number }>();
   const pendingImport = new Map<string, number>();
+  const play = new PlayService({
+    repo: d.repo,
+    cards: d.cards ?? new CardService(d.repo, defaultRenderer, d.log, d.metrics),
+    kv: d.kv ?? new MemoryKv(),
+    secret: d.callbackSecret,
+  });
+  /** Solo modes only work in private chats; groups get a link. */
+  const dmOnly = async (ctx: Ctx, start: string, run: () => Promise<void>) => {
+    if (ctx.chat?.type === "private") return run();
+    await ctx.reply(t("play.dmOnly", { link: `https://t.me/${ctx.me.username}?start=${start}` }), {
+      link_preview_options: { is_disabled: true },
+    });
+  };
 
   const assetStore = d.assetStore ?? new LocalAssetStore(d.mediaDir);
   const contrib = d.contrib ?? new ContributionService({ repo: d.repo, store: assetStore, log: d.log });
@@ -119,6 +145,7 @@ export function createBot(d: BotDeps): Bot<Ctx> {
     repo: d.repo,
     contrib,
     secret: d.callbackSecret,
+    botUsername: () => bot.botInfo.username ?? "",
     log: d.log,
     renderPreview: d.renderPreview ?? (async () => Buffer.alloc(0)),
     downloadFile: d.downloadFile,
@@ -184,6 +211,8 @@ export function createBot(d: BotDeps): Bot<Ctx> {
     if (ctx.chat.type !== "private") return;
     if (ctx.match === "me") return sendMe(ctx);
     if (ctx.match === "submit") return wizard.start(ctx);
+    if (ctx.match === "practice") return play.practiceMenu(ctx);
+    if (ctx.match === "daily") return play.dailyMenu(ctx);
     await ctx.reply(t("start.welcome"), {
       parse_mode: "HTML",
       reply_markup: wizard
@@ -205,6 +234,9 @@ export function createBot(d: BotDeps): Bot<Ctx> {
     if (ctx.chat.type === "private") await wizard.mine(ctx);
   });
   bot.command("guide", (ctx) => wizard.guide(ctx));
+  bot.command("practice", (ctx) => dmOnly(ctx, "practice", () => play.practiceMenu(ctx)));
+  bot.command("daily", (ctx) => dmOnly(ctx, "daily", () => play.dailyMenu(ctx)));
+  bot.command("top", (ctx) => play.top(ctx));
 
   bot.command("admin", async (ctx) => {
     if (ctx.chat.type !== "private") return ctx.reply(t("dm.only"));
@@ -235,7 +267,9 @@ export function createBot(d: BotDeps): Bot<Ctx> {
         games: s?.games ?? 0,
         correct: s?.correct ?? 0,
         answered: s?.answered ?? 0,
-      }),
+      }) +
+        (s?.answered ? `\n${t("me.accuracy", { pct: Math.round((100 * s.correct) / s.answered) })}` : "") +
+        (await d.repo.xpRank(String(ctx.from!.id)).then((r) => (r ? `\n${t("me.rank", { rank: r })}` : ""))),
       { parse_mode: "HTML" },
     );
   };
@@ -419,6 +453,10 @@ export function createBot(d: BotDeps): Bot<Ctx> {
     if (rate.size > 50_000) rate.clear();
 
     const chatId = String(chat.id);
+    if (data.kind === "w" && data.action.startsWith("x")) {
+      const toast = await play.onCallback(ctx, data.action, data.arg, receivedAt);
+      return ctx.answerCallbackQuery(toast ? { text: toast } : {});
+    }
     if (data.kind === "w") {
       if (chat.type !== "private") return ctx.answerCallbackQuery({ text: t("toast.badButton") });
       // Answer first: rendering a preview can take a moment.
@@ -450,6 +488,12 @@ export function createBot(d: BotDeps): Bot<Ctx> {
       }
       return;
     }
+    let toasted = false;
+    const answer = async (text: string) => {
+      if (toasted) return;
+      toasted = true;
+      await ctx.answerCallbackQuery(text ? { text } : {});
+    };
     const text = await d.runtime.onCallback(
       data,
       { tgUserId: uid, name: displayName(ctx.from) },
@@ -457,8 +501,9 @@ export function createBot(d: BotDeps): Bot<Ctx> {
       receivedAt,
       () => isChatAdmin(chatId, uid),
       () => groupOf(ctx),
+      answer,
     );
-    await ctx.answerCallbackQuery(text ? { text } : {});
+    await answer(text);
   });
 
   bot.on("message:text", async (ctx) => {

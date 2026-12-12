@@ -7,7 +7,7 @@ export const en = {
     "👋 Welcome to <b>IMAT Quiz Arena</b>!\n\nAdd me to your study group, then send /quiz there to start a live IMAT quiz.\nThe faster you answer correctly, the more points you get.\n\nCommands: /help · /privacy",
   "start.addToGroup": "➕ Add me to a group",
   "help.text":
-    "<b>IMAT Quiz Arena — how to play</b>\n\n/quiz [count] [topic] — open a lobby (e.g. <code>/quiz 10 bio</code>)\n/cancel — cancel the running game (starter or group admin)\n/settings — show this group's settings\n/privacy — what data we store\n\nPress <b>Ready</b> in the lobby to join. Answers are locked on the first tap. Correct answers give 500–1000 points depending on speed; wrong answers give 0.\n\nTopics: {topics}",
+    "<b>IMAT Quiz Arena — how to play</b>\n\n/practice — practise on your own\n/daily — today's challenge\n/top — leaderboard\n/quiz [count] [topic] — open a lobby (e.g. <code>/quiz 10 bio</code>)\n/cancel — cancel the running game (starter or group admin)\n/settings — show this group's settings\n/privacy — what data we store\n\nPress <b>Ready</b> in the lobby to join. Answers are locked on the first tap. Correct answers give 500–1000 points depending on speed; wrong answers give 0.\n\nTopics: {topics}",
   "privacy.text":
     "🔒 <b>Privacy</b>\nWe store only your Telegram user id, username, first/last name, language code and your game data (answers, scores, XP). We never ask for or store phone numbers. Ask an admin to delete your data at any time.",
   "group.only": "This command works in groups. Add me to a group and send /quiz there.",
@@ -162,6 +162,35 @@ export const en = {
   "notify.submission_needs_revision":
     "✏️ A moderator asked for changes to <b>{id}</b>:\n\n{message}\n\nEdit it and send it again.",
   "notify.btn.edit": "✏️ Edit now",
+  "play.dmOnly": "Play this in a private chat with me 👉 {link}",
+  "practice.pick": "🎯 <b>Practice</b> — choose a subject. No timer, explanations after every answer.",
+  "practice.mixed": "🔀 Mixed",
+  "practice.none": "No questions for this subject yet.",
+  "practice.correct": "✅ Correct!{xp}",
+  "practice.wrong": "❌ Not quite — the answer is <b>{letter}</b>.",
+  "practice.session": "This session: {correct}/{answered} correct",
+  "practice.next": "➡️ Next question",
+  "practice.stop": "⏹ Stop",
+  "practice.done":
+    "Nice work! You answered {answered} questions, {correct} correct. /practice to continue any time.",
+  "practice.stale": "That question is no longer active. Send /practice.",
+  "daily.intro":
+    "📅 <b>Daily challenge {day}</b>\n{n} questions, the same for everyone. Faster correct answers score more. One attempt per day.",
+  "daily.start": "▶️ Start",
+  "daily.result": "🏁 Done! <b>{points}</b> points · {correct}/{total} correct · +{xp} XP",
+  "daily.already":
+    "You already played today: <b>{points}</b> points · {correct}/{total} correct. Come back tomorrow!",
+  "daily.board": "🏆 <b>Today's top players</b>\n{list}",
+  "daily.boardEmpty": "No results yet today.",
+  "top.group": "🏆 <b>Group leaderboard</b> — {period}\n{list}",
+  "top.global": "🌍 <b>Top players by XP</b>\n{list}",
+  "top.empty": "No results yet — play a game with /quiz!",
+  "top.week": "this week",
+  "top.all": "all time",
+  "top.btn.week": "📆 This week",
+  "top.btn.all": "♾ All time",
+  "me.rank": "XP rank: #{rank}",
+  "me.accuracy": "Accuracy: {pct}%",
   "admin.only": "Admins only.",
   "admin.loginLink": "🔐 Your dashboard login link (valid 5 minutes, works once):\n{link}\n\nDon't share it.",
   "import.prompt":

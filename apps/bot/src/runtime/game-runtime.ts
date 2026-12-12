@@ -40,6 +40,7 @@ import {
   revealCaption,
 } from "../telegram/texts.ts";
 import type { CardRef, CardService } from "./cards.ts";
+import type { Distributed, GameTimer } from "./distributed.ts";
 
 export interface RuntimeOptions {
   api: Api;
@@ -59,6 +60,11 @@ export interface RuntimeOptions {
   seenHistoryGames?: number;
   xp?: XpSettings;
   rng?: Rng;
+  /**
+   * Serverless mode: no state is kept between calls. Every operation locks the chat, loads the game
+   * from the snapshot store, runs, waits for all effects and releases; timers go to the scheduler.
+   */
+  distributed?: Distributed;
 }
 
 interface Live {
@@ -189,6 +195,10 @@ export class GameRuntime {
     questionCount?: number;
     topic: { id: string; label: string } | null;
   }): Promise<LobbyResult> {
+    return this.inChat(p.chatId, () => this.openLobby(p));
+  }
+
+  private async openLobby(p: Parameters<GameRuntime["startLobby"]>[0]): Promise<LobbyResult> {
     if (this.byChat.has(p.chatId) || this.reserving.has(p.chatId)) {
       return { kind: "running", link: this.runningLink(p.chatId) ?? "" };
     }
@@ -226,6 +236,7 @@ export class GameRuntime {
           lobbyMessageId: null,
           questionMessageIds: {},
           pool: [],
+          tz: p.groupSettings.timezone || this.o.defaultTz,
         },
         tz: p.groupSettings.timezone || this.o.defaultTz,
         lock: Promise.resolve(),
@@ -248,7 +259,7 @@ export class GameRuntime {
       await this.o.repo.updateGame(gameId, { lobbyMessageId: msg.message_id });
       await this.o.snapshots.save(this.snapshot(live));
       for (const e of tr.effects)
-        if (e.type === "ScheduleTimer") this.schedule(live, e.timer, e.qIndex, e.at);
+        if (e.type === "ScheduleTimer") await this.schedule(live, e.timer, e.qIndex, e.at);
       this.o.metrics.inc("games_started_total");
       this.enqueue(live, () => this.preselect(live, [p.starter.tgUserId]));
       return { kind: "created", shortId };
@@ -265,10 +276,27 @@ export class GameRuntime {
     receivedAt: number,
     isChatAdmin: () => Promise<boolean>,
     groupLookup: () => Promise<{ groupId: string; settings: GroupSettings }>,
+    /** Serverless: called with the toast before the (slower) reveal / next steps run. */
+    onToast?: (text: string) => Promise<void>,
   ): Promise<string> {
     if (data.kind === "w") return t("toast.badButton");
-    const live = this.findByShort(data.shortId);
+    // Play again opens its own lobby (and takes the chat lock itself).
     if (data.kind === "p") return this.playAgain(data.shortId, user, chatId, groupLookup);
+    return this.inChat(chatId, async () => {
+      const toast = await this.gameCallback(data, user, chatId, receivedAt, isChatAdmin);
+      if (this.o.distributed && onToast) await onToast(toast);
+      return toast;
+    });
+  }
+
+  private async gameCallback(
+    data: Extract<CallbackData, { shortId: string }>,
+    user: UserRef,
+    chatId: string,
+    receivedAt: number,
+    isChatAdmin: () => Promise<boolean>,
+  ): Promise<string> {
+    const live = this.findByShort(data.shortId);
     if (!live || live.state.chatId !== chatId) return t("toast.gameOver");
     const at = receivedAt;
     let ev: GameEvent;
@@ -315,6 +343,14 @@ export class GameRuntime {
     user: UserRef,
     isChatAdmin: () => Promise<boolean>,
   ): Promise<boolean> {
+    return this.inChat(chatId, () => this.cancelRunning(chatId, user, isChatAdmin));
+  }
+
+  private async cancelRunning(
+    chatId: string,
+    user: UserRef,
+    isChatAdmin: () => Promise<boolean>,
+  ): Promise<boolean> {
     const id = this.byChat.get(chatId);
     const live = id ? this.games.get(id) : undefined;
     if (!live) return false;
@@ -339,18 +375,7 @@ export class GameRuntime {
         await this.o.snapshots.remove(snap.state.gameId);
         continue;
       }
-      const live: Live = {
-        state: snap.state,
-        meta: snap.meta,
-        tz: this.o.defaultTz,
-        lock: Promise.resolve(),
-        fx: Promise.resolve(),
-        timers: new Map(),
-        lobbyEdit: { timer: null, lastAt: 0, closed: snap.state.status !== "LOBBY" },
-        xp: [],
-        candidates: null,
-      };
-      this.register(live);
+      const live = this.revive(snap);
       if (now - snap.savedAt > windowMs) {
         await this.dispatch(live, { type: "Abort", reason: "restart_timeout", at: now });
         aborted++;
@@ -363,7 +388,116 @@ export class GameRuntime {
     return { resumed, aborted };
   }
 
+  /** Serverless: a timer fired. Stale timers are ignored by the engine. */
+  async tick(timer: GameTimer): Promise<void> {
+    const wait = timer.at - Date.now();
+    if (wait > 0) await new Promise((r) => setTimeout(r, Math.min(wait, 10_000)));
+    await this.inChat(timer.chatId, async () => {
+      const live = this.games.get(timer.gameId);
+      if (!live) return;
+      if (timer.kind === "lobbyEdit") {
+        live.meta.lobbyEditPending = false;
+        if (live.state.status === "LOBBY") this.editLobbyNow(live);
+        return;
+      }
+      await this.dispatch(live, timerEvent(timer.kind, timer.qIndex, Date.now()));
+    });
+  }
+
   // ───────────────────────────── internals ─────────────────────────────
+
+  private async inChat<T>(chatId: string, fn: () => Promise<T>): Promise<T> {
+    const dist = this.o.distributed;
+    if (!dist) return fn();
+    const release = await dist.lock.acquire(chatId);
+    try {
+      await this.load(chatId);
+      const result = await fn();
+      await this.settle(chatId);
+      return result;
+    } finally {
+      this.evict(chatId);
+      await release();
+    }
+  }
+
+  private async load(chatId: string): Promise<void> {
+    this.evict(chatId);
+    const snap = await this.o.snapshots.getByChat(chatId);
+    if (!snap || TERMINAL_STATUSES.has(snap.state.status)) return;
+    const live = this.revive(snap);
+    await this.catchUp(live, snap.savedAt);
+    await this.settle(chatId);
+  }
+
+  /** A timer was lost (scheduler outage, crashed invocation): apply what is overdue, or give up. */
+  private async catchUp(live: Live, savedAt: number): Promise<void> {
+    const s = live.state;
+    const now = Date.now();
+    const round = s.rounds[s.current];
+    if (now - savedAt > 15 * 60_000) {
+      await this.dispatch(live, { type: "Abort", reason: "stale", at: now });
+    } else if (s.status === "LOBBY" && now > s.lobbyDeadline + 8_000) {
+      await this.dispatch(live, timerEvent("lobby", -1, now));
+    } else if (s.status === "QUESTION_OPEN" && round && now > round.deadline + 5_000) {
+      await this.dispatch(live, timerEvent("question", s.current, now));
+    } else if (
+      s.pendingSend === null &&
+      s.status === "QUESTION_CLOSED" &&
+      round?.closedAt &&
+      now > round.closedAt + s.settings.revealPauseMs + 10_000
+    ) {
+      await this.dispatch(live, timerEvent("next", s.current + 1, now));
+    } else if (
+      s.pendingSend === null &&
+      s.status === "STARTING" &&
+      s.questions.length &&
+      now > (s.startedAt ?? now) + s.settings.startCountdownMs + 10_000
+    ) {
+      await this.dispatch(live, timerEvent("next", 0, now));
+    }
+  }
+
+  private inChatIds(chatId: string): Live[] {
+    return [...this.games.values()].filter((g) => g.state.chatId === chatId);
+  }
+
+  /** Waits for this chat's state changes and Telegram effects, then stores the final snapshot. */
+  private async settle(chatId: string): Promise<void> {
+    for (let i = 0; i < 50; i++) {
+      const before = this.inChatIds(chatId).flatMap((g) => [g.lock, g.fx]);
+      await Promise.allSettled(before);
+      const after = this.inChatIds(chatId).flatMap((g) => [g.lock, g.fx]);
+      if (after.every((p, j) => p === before[j])) break;
+    }
+    for (const live of this.inChatIds(chatId)) {
+      if (!TERMINAL_STATUSES.has(live.state.status)) await this.o.snapshots.save(this.snapshot(live));
+    }
+  }
+
+  private evict(chatId: string): void {
+    for (const g of this.inChatIds(chatId)) {
+      this.games.delete(g.state.gameId);
+      this.byShort.delete(g.state.shortId);
+    }
+    this.byChat.delete(chatId);
+  }
+
+  private revive(snap: Snapshot): Live {
+    const live: Live = {
+      state: snap.state,
+      meta: snap.meta,
+      tz: snap.meta.tz ?? this.o.defaultTz,
+      lock: Promise.resolve(),
+      fx: Promise.resolve(),
+      timers: new Map(),
+      lobbyEdit: { timer: null, lastAt: 0, closed: snap.state.status !== "LOBBY" },
+      xp: [],
+      candidates: null,
+    };
+    this.register(live);
+    return live;
+  }
 
   private register(live: Live): void {
     this.games.set(live.state.gameId, live);
@@ -376,6 +510,7 @@ export class GameRuntime {
     live.timers.clear();
     if (live.lobbyEdit.timer) clearTimeout(live.lobbyEdit.timer);
     if (this.byChat.get(live.state.chatId) === live.state.gameId) this.byChat.delete(live.state.chatId);
+    if (this.o.distributed) return; // evicted at the end of the invocation
     // Keep byShort/games briefly so late button presses get a friendly "game over" toast.
     setTimeout(() => {
       if (this.games.get(live.state.gameId) === live) {
@@ -442,7 +577,7 @@ export class GameRuntime {
     const s = live.state;
     switch (e.type) {
       case "ScheduleTimer":
-        this.schedule(live, e.timer, e.qIndex, e.at);
+        await this.schedule(live, e.timer, e.qIndex, e.at);
         break;
       case "CancelTimer": {
         const h = live.timers.get(e.timer);
@@ -577,29 +712,49 @@ export class GameRuntime {
       .catch((err) => this.o.log.error({ err, gameId: live.state.gameId }, "effect failed"));
   }
 
-  private schedule(live: Live, kind: TimerKind, qIndex: number, at: number): void {
+  private async schedule(live: Live, kind: TimerKind, qIndex: number, at: number): Promise<void> {
+    if (this.o.distributed) {
+      const { chatId, gameId } = live.state;
+      await this.o.distributed.scheduler.schedule({ chatId, gameId, kind, qIndex, at });
+      return;
+    }
     const old = live.timers.get(kind);
     if (old) clearTimeout(old);
     const h = setTimeout(
       () => {
         live.timers.delete(kind);
-        const now = Date.now();
-        const ev: GameEvent =
-          kind === "lobby"
-            ? { type: "LobbyTimeout", at: now }
-            : kind === "question"
-              ? { type: "QuestionTimeout", qIndex, at: now }
-              : { type: "NextQuestion", qIndex, at: now };
-        void this.dispatch(live, ev);
+        void this.dispatch(live, timerEvent(kind, qIndex, Date.now()));
       },
       Math.max(0, at - Date.now()),
     );
     live.timers.set(kind, h);
   }
 
+  private editLobbyNow(live: Live): void {
+    live.meta.lobbyEditedAt = Date.now();
+    this.enqueue(live, () =>
+      live.lobbyEdit.closed
+        ? Promise.resolve()
+        : this.editLobby(live, lobbyText(live.state, live.meta.starterName, live.tz), true),
+    );
+  }
+
   private scheduleLobbyEdit(live: Live): void {
     if (live.lobbyEdit.closed || live.lobbyEdit.timer) return;
     const interval = this.o.lobbyEditIntervalMs ?? 4_000;
+    const dist = this.o.distributed;
+    if (dist) {
+      const due = (live.meta.lobbyEditedAt ?? 0) + interval;
+      if (Date.now() >= due) this.editLobbyNow(live);
+      else if (!live.meta.lobbyEditPending) {
+        live.meta.lobbyEditPending = true;
+        const { chatId, gameId } = live.state;
+        this.enqueue(live, () =>
+          dist.scheduler.schedule({ chatId, gameId, kind: "lobbyEdit", qIndex: -1, at: due }),
+        );
+      }
+      return;
+    }
     const delay = Math.max(0, live.lobbyEdit.lastAt + interval - Date.now());
     live.lobbyEdit.timer = setTimeout(() => {
       live.lobbyEdit.timer = null;
@@ -666,6 +821,7 @@ export class GameRuntime {
     const picked = selectQuestions(candidates, seen, live.state.settings.questionCount, this.rng);
     live.meta.pool = await this.poolEntries(picked);
     const total = live.meta.pool.length;
+    if (this.o.distributed) return;
     void this.o.cards
       .prerender(
         live.meta.pool.map((p) => ({ versionId: p.versionId, optionIds: p.optionIds })),
@@ -704,12 +860,13 @@ export class GameRuntime {
       live.state.gameId,
       questions.map((q, i) => ({ qIndex: i, versionId: q.questionVersionId, optionOrder: q.optionIds })),
     );
-    void this.o.cards
-      .prerender(
-        questions.map((q) => ({ versionId: q.questionVersionId, optionIds: q.optionIds })),
-        questions.length,
-      )
-      .catch((err) => this.o.log.warn({ err }, "start prerender failed"));
+    if (!this.o.distributed)
+      void this.o.cards
+        .prerender(
+          questions.map((q) => ({ versionId: q.questionVersionId, optionIds: q.optionIds })),
+          questions.length,
+        )
+        .catch((err) => this.o.log.warn({ err }, "start prerender failed"));
     await this.dispatch(live, { type: "QuestionsPrepared", questions, at: Date.now() });
   }
 
@@ -811,8 +968,9 @@ export class GameRuntime {
     if (!settings) return t("toast.gameOver");
     if (this.byChat.has(chatId) || this.reserving.has(chatId)) return t("toast.running");
     const group = await groupLookup();
-    // Do not hold the callback answer while the lobby message waits for its rate-limit slot.
-    void this.startLobby({
+    // Do not hold the callback answer while the lobby message waits for its rate-limit slot
+    // (serverless must finish the work before the invocation ends).
+    const opening = this.startLobby({
       chatId,
       groupId: group.groupId,
       groupSettings: group.settings,
@@ -820,6 +978,7 @@ export class GameRuntime {
       questionCount: settings.questionCount,
       topic: settings.topicId ? { id: settings.topicId, label: settings.topicLabel } : null,
     }).catch((err) => this.o.log.error({ err, chatId }, "play again failed"));
+    if (this.o.distributed) await opening;
     return t("toast.newLobby");
   }
 
@@ -836,6 +995,12 @@ export class GameRuntime {
     }
     return "";
   }
+}
+
+function timerEvent(kind: TimerKind, qIndex: number, at: number): GameEvent {
+  if (kind === "lobby") return { type: "LobbyTimeout", at };
+  if (kind === "question") return { type: "QuestionTimeout", qIndex, at };
+  return { type: "NextQuestion", qIndex, at };
 }
 
 export function messageLink(chatId: string, messageId: number): string {

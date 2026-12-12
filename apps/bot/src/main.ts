@@ -18,6 +18,8 @@ import { NotificationSender } from "./contrib/notifications.ts";
 import { ContributionService } from "./contrib/service.ts";
 import { GameRuntime } from "./runtime/game-runtime.ts";
 import { RedisSnapshotStore } from "./state/snapshot.ts";
+import { BOT_COMMANDS } from "./telegram/commands.ts";
+import { RedisKv } from "./state/kv.ts";
 import { OutboundQueue } from "./telegram/outbound-queue.ts";
 
 const config = loadConfig();
@@ -61,6 +63,8 @@ const bot = createBot({
   assetStore,
   contrib,
   renderPreview,
+  kv: new RedisKv(redis),
+  cards,
   createLoginLink: loginLinkFactory(repo, adminOrigin),
   downloadFile: async (fileId) => {
     const file = await bot.api.getFile(fileId);
@@ -92,17 +96,7 @@ runtime = new GameRuntime({
 });
 
 await bot.init();
-await bot.api.setMyCommands([
-  { command: "quiz", description: "Start a quiz lobby: /quiz [count] [topic]" },
-  { command: "cancel", description: "Cancel the running game (starter/admin)" },
-  { command: "me", description: "Your stats" },
-  { command: "submit", description: "Suggest a question" },
-  { command: "mysubmissions", description: "Your suggested questions" },
-  { command: "guide", description: "How to format formulas" },
-  { command: "settings", description: "Group settings (admins)" },
-  { command: "help", description: "How to play" },
-  { command: "privacy", description: "What data we store" },
-]);
+await bot.api.setMyCommands(BOT_COMMANDS);
 await runtime.recover();
 
 const server = createServer({

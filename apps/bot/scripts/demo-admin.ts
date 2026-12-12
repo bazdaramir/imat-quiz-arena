@@ -82,6 +82,18 @@ for (const s of seed) {
   await contrib.act(sub.id, "submit", author);
 }
 
+repo.addQuestion({
+  topicPath: "chemistry",
+  text: "What is the pH of a $0.01\\ \\text{M}$ HCl solution?",
+  options: ["1", "2", "7", "12"],
+  correctIndex: 1,
+});
+repo.addQuestion({
+  topicPath: "physics.mechanics",
+  text: "What is the SI unit of power?",
+  options: ["Watt", "Joule", "Newton"],
+});
+
 const app = createServer({
   bot: new Bot("123:demo", {
     botInfo: { id: 1, is_bot: true, first_name: "demo", username: "demo_bot" } as never,

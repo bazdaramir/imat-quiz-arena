@@ -5,6 +5,8 @@ import type {
   AdminRole,
   BotStats,
   ContributorStats,
+  DailyResult,
+  LeaderRow,
   NotificationJob,
   SessionRow,
   SubmissionEventRow,
@@ -401,6 +403,15 @@ export class MemoryRepo implements Repo {
     const topic = filter.topicId ? this.topics.find((t) => t.id === filter.topicId) : null;
     return this.questions
       .filter((q) => !filter.status || q.status === filter.status)
+      .filter((q) => !filter.publicId || q.publicId === filter.publicId)
+      .filter(
+        (q) =>
+          !filter.search ||
+          [q.text, q.title ?? "", q.publicId].some((v) =>
+            v.toLowerCase().includes(filter.search!.toLowerCase()),
+          ),
+      )
+      .sort((a, b) => (filter.newestFirst ? Number(b.id) - Number(a.id) : Number(a.id) - Number(b.id)))
       .filter((q) => !filter.tags?.length || q.tags.some((t) => filter.tags!.includes(t)))
       .filter((q) => {
         if (!topic) return true;
@@ -817,6 +828,71 @@ export class MemoryRepo implements Repo {
     u.level = levelFor(u.xp);
     this.users.set(tgUserId, u);
     return { awarded: !dup, xp: u.xp, level: u.level, prevLevel };
+  }
+
+  daily = new Map<string, DailyResult>();
+
+  private nameOf(tg: string): string {
+    return this.users.get(tg)?.firstName ?? tg;
+  }
+
+  async groupLeaderboard(chatId: string, sinceMs: number | null, limit: number): Promise<LeaderRow[]> {
+    const groupId = this.groups.get(chatId)?.id;
+    const sum = new Map<string, LeaderRow>();
+    for (const g of this.games.values()) {
+      if (g.groupId !== groupId || g.status !== "FINISHED" || (sinceMs && (g.finishedAt ?? 0) < sinceMs))
+        continue;
+      for (const r of this.results.get(g.id) ?? []) {
+        const row = sum.get(r.tgUserId) ?? {
+          tg: r.tgUserId,
+          name: this.nameOf(r.tgUserId),
+          points: 0,
+          games: 0,
+        };
+        row.points += r.points;
+        row.games += 1;
+        sum.set(r.tgUserId, row);
+      }
+    }
+    return [...sum.values()].sort((a, b) => b.points - a.points).slice(0, limit);
+  }
+
+  async xpLeaderboard(limit: number): Promise<LeaderRow[]> {
+    return [...this.users.values()]
+      .filter((u) => u.xp > 0 && !u.banned)
+      .sort((a, b) => b.xp - a.xp)
+      .slice(0, limit)
+      .map((u) => ({ tg: u.tgUserId, name: u.firstName, points: u.xp, games: 0 }));
+  }
+
+  async xpRank(tgUserId: string): Promise<number | null> {
+    const me = this.users.get(tgUserId);
+    if (!me || me.xp <= 0) return null;
+    return 1 + [...this.users.values()].filter((u) => u.xp > me.xp && !u.banned).length;
+  }
+
+  async saveDailyResult(day: string, tgUserId: string, r: DailyResult): Promise<boolean> {
+    const key = `${day}:${tgUserId}`;
+    if (this.daily.has(key)) return false;
+    this.daily.set(key, { ...r });
+    return true;
+  }
+
+  async getDailyResult(day: string, tgUserId: string): Promise<DailyResult | null> {
+    return this.daily.get(`${day}:${tgUserId}`) ?? null;
+  }
+
+  async dailyLeaderboard(day: string, limit: number): Promise<LeaderRow[]> {
+    return [...this.daily.entries()]
+      .filter(([k]) => k.startsWith(`${day}:`))
+      .sort(([, a], [, b]) => b.points - a.points || a.totalMs - b.totalMs)
+      .slice(0, limit)
+      .map(([k, v]) => ({
+        tg: k.slice(day.length + 1),
+        name: this.nameOf(k.slice(day.length + 1)),
+        points: v.points,
+        games: v.correct,
+      }));
   }
 
   async getUserSummary(tgUserId: string): Promise<UserSummary | null> {

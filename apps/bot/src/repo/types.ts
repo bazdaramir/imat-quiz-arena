@@ -85,7 +85,7 @@ export interface AssetInput {
   width: number;
   height: number;
   storageKey: string;
-  storage: "local" | "s3";
+  storage: "local" | "s3" | "db";
   uploadedByTg: string | null;
 }
 
@@ -105,6 +105,10 @@ export interface ExportFilter {
   status?: QuestionStatus | null;
   tags?: string[];
   limit?: number;
+  /** Case-insensitive substring of the text, title or public id. */
+  search?: string;
+  publicId?: string;
+  newestFirst?: boolean;
 }
 
 export interface ExportRow {
@@ -236,6 +240,20 @@ export interface SessionRow {
   csrf: string;
   expiresAt: number;
   lastSeenAt: number;
+}
+
+export interface LeaderRow {
+  tg: string;
+  name: string;
+  points: number;
+  games: number;
+}
+
+export interface DailyResult {
+  points: number;
+  correct: number;
+  total: number;
+  totalMs: number;
 }
 
 export interface UserSummary {
@@ -410,6 +428,16 @@ export interface Repo {
     source: { type: string; id: string },
     levelFor: (xp: number) => number,
   ): Promise<{ awarded: boolean; xp: number; level: number; prevLevel: number }>;
+
+  /** Points in this chat's finished games (since a time, or all time). */
+  groupLeaderboard(chatId: string, sinceMs: number | null, limit: number): Promise<LeaderRow[]>;
+  /** All players by XP. */
+  xpLeaderboard(limit: number): Promise<LeaderRow[]>;
+  xpRank(tgUserId: string): Promise<number | null>;
+  /** Stores the first finished attempt of the day; false if one already exists. */
+  saveDailyResult(day: string, tgUserId: string, r: DailyResult): Promise<boolean>;
+  getDailyResult(day: string, tgUserId: string): Promise<DailyResult | null>;
+  dailyLeaderboard(day: string, limit: number): Promise<LeaderRow[]>;
 
   getUserSummary(tgUserId: string): Promise<UserSummary | null>;
   getStats(): Promise<BotStats>;

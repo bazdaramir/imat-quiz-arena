@@ -10,6 +10,8 @@ export interface ServerDeps {
   webhookSecret?: string;
   health: () => Promise<Record<string, boolean>>;
   gauges: () => Record<string, number>;
+  /** Extra routes (serverless timer callbacks). */
+  extra?: (app: FastifyInstance) => void;
   /** Admin dashboard API + static files (Stage 3). */
   admin?: AdminApiDeps;
 }
@@ -31,6 +33,7 @@ export function createServer(d: ServerDeps): FastifyInstance {
     return reply.code(ok ? 200 : 503).send({ ok, ...checks });
   });
   if (d.admin) registerAdminApi(app, d.admin);
+  d.extra?.(app);
   app.get("/metrics", async (_req, reply) =>
     reply.type("text/plain; version=0.0.4").send(d.metrics.render(d.gauges())),
   );

@@ -70,6 +70,8 @@ What they cover:
 
 `docker compose -f docker-compose.prod.yml --env-file .env up -d --build` with `BOT_DOMAIN`, `WEBHOOK_URL=https://$BOT_DOMAIN`, `WEBHOOK_SECRET` and `POSTGRES_PASSWORD` set. This runs the bot, Postgres, Redis, Caddy (automatic TLS) and a daily `pg_dump` with CPU/RAM limits, as its own Compose project. The server must be **outside Iran** because `api.telegram.org` is blocked there.
 
+**Free test deployment on Vercel** (Neon + Upstash): [docs/VERCEL-DEPLOY.fa.md](docs/VERCEL-DEPLOY.fa.md).
+
 ## Docs
 
 [Architecture](docs/ARCHITECTURE.md) · [Anti-cheat](docs/ANTI-CHEAT.md) · [Assumptions](docs/ASSUMPTIONS.md) · [Open questions](docs/OPEN_QUESTIONS.md) · [Requirements trace](docs/REQUIREMENTS-TRACE.md) · [Smoke test](docs/SMOKE-TEST.md)

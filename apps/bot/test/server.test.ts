@@ -56,7 +56,7 @@ describe("HTTP server", () => {
     expect(kb.map((b) => b.text)).toEqual(
       expect.arrayContaining(["➕ Suggest a question", "📬 My submissions"]),
     );
-    expect(kb.find((b) => b.url)!.url).toContain("startgroup=true");
+    expect(kb.some((b) => b.url?.includes("startgroup=true"))).toBe(true);
     await w.bot.handleUpdate(commandUpdate(user(1), "/start me", dm));
     expect(w.fake.byMethod("sendMessage").at(-1)!.payload.text).toContain("Level 1");
     await w.bot.handleUpdate(commandUpdate(user(1), "/help", dm));

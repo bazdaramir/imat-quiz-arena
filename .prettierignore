@@ -2,3 +2,4 @@ pnpm-lock.yaml
 **/__snapshots__/**
 **/__screens__/**
 coverage
+.vercel

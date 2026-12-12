@@ -89,7 +89,7 @@ export const assets = pgTable("assets", {
   width: integer("width"),
   height: integer("height"),
   storageKey: text("storage_key").notNull(),
-  storage: text("storage").$type<"local" | "s3">().notNull().default("local"),
+  storage: text("storage").$type<"local" | "s3" | "db">().notNull().default("local"),
   status: text("status").$type<"PENDING" | "CLEAN" | "REJECTED">().notNull().default("CLEAN"),
   uploadedBy: id("uploaded_by"),
   tgFileId: text("tg_file_id"),

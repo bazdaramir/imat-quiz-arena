@@ -2,12 +2,12 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname, join, normalize, sep } from "node:path";
 import { SUBMISSION_STATUSES, type SubmissionAction, type SubmissionStatus } from "@imat/core";
-import { toPlainText } from "@imat/content";
+import { normalizeForDuplicates, toPlainText } from "@imat/content";
 import type { QuestionCardInput } from "@imat/render";
 import { permissionsOf, type Permission, type StaffRole } from "@imat/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
-import type { ContributionService } from "../contrib/service.ts";
+import { EMPTY_PAYLOAD, type ContributionService } from "../contrib/service.ts";
 import type { Logger } from "../logger.ts";
 import type { Repo, SubmissionRow } from "../repo/types.ts";
 
@@ -386,6 +386,142 @@ export function registerAdminApi(app: FastifyInstance, d: AdminApiDeps): void {
       };
     },
   );
+
+  // ── question bank ──
+  const questionBody = z.object({
+    payload: payloadSchema,
+    status: z.enum(["DRAFT", "PUBLISHED", "ARCHIVED"]),
+    title: z.string().trim().max(200).nullable(),
+    tags: z
+      .array(
+        z
+          .string()
+          .trim()
+          .toLowerCase()
+          .regex(/^[a-z0-9][a-z0-9-]{0,47}$/),
+      )
+      .max(20),
+  });
+  const oneQuestion = async (id: string) =>
+    /^Q-[0-9A-Z]{4,8}$/.test(id)
+      ? ((await d.repo.exportQuestions({ publicId: id, limit: 1 }))[0] ?? null)
+      : null;
+
+  app.get("/api/v1/questions", { preHandler: guard("question.read") }, async (req, reply) => {
+    const q = z
+      .object({
+        q: z.string().max(100).optional(),
+        status: z.enum(["DRAFT", "PUBLISHED", "ARCHIVED"]).optional(),
+      })
+      .safeParse(req.query);
+    if (!q.success) return problem(reply, 400, "Invalid query.");
+    const rows = await d.repo.exportQuestions({
+      search: q.data.q || undefined,
+      status: q.data.status ?? null,
+      limit: 100,
+      newestFirst: true,
+    });
+    return {
+      items: rows.map((r) => ({
+        publicId: r.publicId,
+        topicPath: r.topicPath,
+        status: r.status,
+        difficulty: r.difficulty,
+        tags: r.tags,
+        snippet: toPlainText(r.text).replace(/\s+/g, " ").slice(0, 140),
+      })),
+    };
+  });
+
+  app.get("/api/v1/questions/:id", { preHandler: guard("question.read") }, async (req, reply) => {
+    const r = await oneQuestion((req.params as { id: string }).id);
+    if (!r) return problem(reply, 404, "Question not found.");
+    const topic = (await d.repo.listTopics()).find((x) => x.path === r.topicPath);
+    return { ...r, topicId: topic?.id ?? null };
+  });
+
+  app.get("/api/v1/questions/:id/card.png", { preHandler: guard("question.read") }, async (req, reply) => {
+    const r = await oneQuestion((req.params as { id: string }).id);
+    if (!r) return problem(reply, 404, "Question not found.");
+    const topic = (await d.repo.listTopics()).find((x) => x.path === r.topicPath);
+    const refs = [...r.text.matchAll(/\(asset:([A-Za-z0-9-]+)\)/g)].map((m) => m[1]!);
+    const assets: QuestionCardInput["assets"] = {};
+    for (const [ref, a] of await d.repo.getAssetsByRef(refs)) {
+      Object.assign(
+        assets,
+        await d.contrib.previewAssets({ ...EMPTY_PAYLOAD, imageAssetId: a.id, imageRef: ref }),
+      );
+    }
+    const reveal = (req.query as { variant?: string }).variant === "reveal";
+    try {
+      const png = await d.renderPreview({
+        number: 1,
+        total: 1,
+        topic: topic?.name ?? "—",
+        text: r.text,
+        options: r.options,
+        assets,
+        reveal: reveal ? { correctIndex: r.correctIndex, explanation: r.explanation } : null,
+      });
+      return reply.type("image/png").header("cache-control", "private, max-age=30").send(png);
+    } catch (err) {
+      d.log.warn({ err }, "question preview failed");
+      return problem(reply, 422, "The card could not be rendered.");
+    }
+  });
+
+  app.put("/api/v1/questions/:id", { preHandler: guard("question.write") }, async (req, reply) => {
+    const r = await oneQuestion((req.params as { id: string }).id);
+    if (!r) return problem(reply, 404, "Question not found.");
+    const body = questionBody.safeParse(req.body);
+    if (!body.success)
+      return problem(reply, 400, "Invalid request.", { issues: body.error.issues.map((i) => i.message) });
+    const { payload, status, title, tags } = body.data;
+    // Anything that changes what players see needs publish rights.
+    if ((status !== r.status || r.status === "PUBLISHED") && !req.auth!.permissions.has("question.publish")) {
+      return problem(reply, 403, "You don't have permission to change published questions.");
+    }
+    const issues = d.contrib.validatePayload({ ...payload, imageAssetId: null, imageRef: null });
+    if (issues.length) return problem(reply, 422, "The question is incomplete or invalid.", { issues });
+    const refs = [...payload.text.matchAll(/\(asset:([A-Za-z0-9-]+)\)/g)].map((m) => m[1]!);
+    const known = await d.repo.getAssetsByRef(refs);
+    if (refs.some((x) => !known.has(x)))
+      return problem(reply, 422, "The text refers to an image that doesn't exist.");
+    const [saved] = await d.repo.saveQuestions(
+      [
+        {
+          publicId: r.publicId,
+          topicId: payload.topicId!,
+          title,
+          text: payload.text,
+          options: payload.options,
+          correctIndex: payload.correctIndex!,
+          explanation: payload.explanation,
+          difficulty: payload.difficulty,
+          tags,
+          sourceRef: payload.sourceRef,
+          status,
+          source: "ADMIN",
+          lang: "en",
+          assetIds: [...known.values()].map((a) => a.id),
+          textNormalized: normalizeForDuplicates(payload.text),
+          contentHash: createHash("md5")
+            .update(
+              JSON.stringify([
+                payload.text,
+                payload.options,
+                payload.correctIndex,
+                payload.explanation ?? "",
+              ]),
+            )
+            .digest("hex"),
+          changeNote: "dashboard edit",
+        },
+      ],
+      req.auth!.tg,
+    );
+    return { ok: true, unchanged: saved!.unchanged };
+  });
 
   // ── dashboard static files ──
   if (d.staticDir) {

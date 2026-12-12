@@ -3,7 +3,7 @@ import tseslint from "typescript-eslint";
 
 export default tseslint.config(
   {
-    ignores: ["**/node_modules/**", "**/dist/**", "**/coverage/**", "**/__screens__/**"],
+    ignores: ["**/node_modules/**", "**/.vercel/**", "**/dist/**", "**/coverage/**", "**/__screens__/**"],
   },
   js.configs.recommended,
   ...tseslint.configs.recommended,
@@ -16,6 +16,11 @@ export default tseslint.config(
   },
   {
     files: ["**/test/**", "**/*.test.ts", "**/scripts/**"],
+    rules: { "no-console": "off" },
+  },
+  {
+    files: ["scripts/**/*.mjs"],
+    languageOptions: { globals: { process: "readonly", console: "readonly" } },
     rules: { "no-console": "off" },
   },
 );

@@ -10,6 +10,8 @@ import { MemorySnapshotStore, type SnapshotStore } from "../src/state/snapshot.t
 import type { Repo } from "../src/repo/types.ts";
 import { OutboundQueue } from "../src/telegram/outbound-queue.ts";
 import { BOT_INFO, FakeTelegram } from "./fake-telegram.ts";
+import type { Distributed } from "../src/runtime/distributed.ts";
+import type { Kv } from "../src/state/kv.ts";
 import { mulberry32 } from "@imat/core";
 
 export const SECRET = "test-callback-secret-0123456789";
@@ -38,13 +40,21 @@ export function makeWorld(shared?: Pick<World, "repo" | "snapshots" | "fake">): 
 }
 
 /** Same wiring with any Repo / SnapshotStore implementation (used by the Postgres/Redis e2e test). */
-export function makeWorldWith(repo: Repo, snapshotsIn?: SnapshotStore, fakeIn?: FakeTelegram) {
+export function makeWorldWith(
+  repo: Repo,
+  snapshotsIn?: SnapshotStore,
+  fakeIn?: FakeTelegram,
+  extra: { distributed?: Distributed; kv?: Kv } = {},
+) {
   const snapshots = snapshotsIn ?? new MemorySnapshotStore();
   const fake = fakeIn ?? new FakeTelegram();
   const metrics = new Metrics();
   const holder: { runtime?: GameRuntime } = {};
   const files = new Map<string, Buffer>();
+  const cards = new CardService(repo, stubRenderer, silentLogger, metrics);
   const bot = createBot({
+    cards,
+    kv: extra.kv,
     token: "123:TEST",
     botInfo: BOT_INFO,
     get runtime() {
@@ -67,7 +77,8 @@ export function makeWorldWith(repo: Repo, snapshotsIn?: SnapshotStore, fakeIn?: 
     repo,
     snapshots,
     queue: new OutboundQueue(undefined, metrics),
-    cards: new CardService(repo, stubRenderer, silentLogger, metrics),
+    cards,
+    distributed: extra.distributed,
     log: silentLogger,
     metrics,
     callbackSecret: SECRET,

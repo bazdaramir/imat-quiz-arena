@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, ApiError, setCsrf, type Me } from "./api.ts";
 import { Queue } from "./Queue.tsx";
+import { QuestionEdit, QuestionList } from "./Questions.tsx";
 import { Review } from "./Review.tsx";
 
 /** Minimal path router under /admin/: "/" = queue, "/s/:id" = review. */
@@ -94,6 +95,7 @@ export function App() {
   }
 
   const reviewMatch = /^\/s\/([\w-]+)$/.exec(path);
+  const questionMatch = /^\/q\/([\w-]+)$/.exec(path);
 
   return (
     <div className="app">
@@ -106,8 +108,14 @@ export function App() {
             go("/");
           }}
         >
-          <span className="dot" /> IMAT Quiz Arena <small>Moderation</small>
+          <span className="dot" /> IMAT Quiz Arena <small>Admin</small>
         </a>
+        <button className="btn" onClick={() => go("/")}>
+          Moderation
+        </button>
+        <button className="btn" onClick={() => go("/questions")}>
+          Questions
+        </button>
         <span className="spacer" />
         <span className="meta">
           {me.name || me.tg} · {me.roles.join(", ").toLowerCase().replace(/_/g, " ")}
@@ -120,7 +128,11 @@ export function App() {
         </button>
       </header>
       <main className="page">
-        {reviewMatch ? (
+        {questionMatch ? (
+          <QuestionEdit id={questionMatch[1]!} me={me} onBack={() => go("/questions")} />
+        ) : path === "/questions" ? (
+          <QuestionList onOpen={(id) => go(`/q/${id}`)} />
+        ) : reviewMatch ? (
           <Review id={reviewMatch[1]!} me={me} onBack={() => go("/")} />
         ) : (
           <Queue onOpen={(id) => go(`/s/${id}`)} />

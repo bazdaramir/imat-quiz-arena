@@ -8,6 +8,8 @@ import * as t from "../db/schema.ts";
 import type {
   BotStats,
   ContributorStats,
+  DailyResult,
+  LeaderRow,
   NotificationJob,
   SessionRow,
   SubmissionEventRow,
@@ -540,8 +542,10 @@ export class PgRepo implements Repo {
       WHERE TRUE
         ${filter.topicId ? sql`AND tp.path <@ (SELECT path FROM topics WHERE id = ${filter.topicId}::bigint)` : sql``}
         ${filter.status ? sql`AND q.status = ${filter.status}` : sql``}
+        ${filter.publicId ? sql`AND q.public_id = ${filter.publicId}` : sql``}
+        ${filter.search ? sql`AND (strpos(lower(qv.text), lower(${filter.search})) > 0 OR strpos(lower(coalesce(q.title, '')), lower(${filter.search})) > 0 OR strpos(lower(q.public_id), lower(${filter.search})) > 0)` : sql``}
         ${filter.tags?.length ? sql`AND EXISTS (SELECT 1 FROM question_tags qt JOIN tags tg ON tg.id = qt.tag_id WHERE qt.question_id = q.id AND tg.slug = ANY(${`{${filter.tags.join(",")}}`}::text[]))` : sql``}
-      ORDER BY q.id
+      ORDER BY q.id ${filter.newestFirst ? sql`DESC` : sql`ASC`}
       LIMIT ${filter.limit ?? 50000}`);
     return res.rows.map((r) => ({
       publicId: r.public_id,
@@ -1099,6 +1103,71 @@ export class PgRepo implements Repo {
         await tx.execute(sql`UPDATE users SET level = ${level} WHERE tg_user_id = ${tgUserId}::bigint`);
       return { awarded, xp: row.xp, level, prevLevel: row.level };
     });
+  }
+
+  private leaders(rows: { tg: number; name: string; points: number; games: number }[]): LeaderRow[] {
+    return rows.map((r) => ({
+      tg: String(r.tg),
+      name: r.name,
+      points: Number(r.points),
+      games: Number(r.games),
+    }));
+  }
+
+  async groupLeaderboard(chatId: string, sinceMs: number | null, limit: number): Promise<LeaderRow[]> {
+    const res = await this.db.execute<{ tg: number; name: string; points: number; games: number }>(sql`
+      SELECT u.tg_user_id AS tg, u.first_name AS name, sum(gp.points)::int AS points, count(*)::int AS games
+      FROM game_players gp
+      JOIN games g ON g.id = gp.game_id AND g.status = 'FINISHED'
+      JOIN groups gr ON gr.id = g.group_id
+      JOIN users u ON u.id = gp.user_id
+      WHERE gr.tg_chat_id = ${chatId}::bigint
+        ${sinceMs ? sql`AND g.finished_at >= ${new Date(sinceMs)}` : sql``}
+      GROUP BY u.id ORDER BY points DESC, games ASC LIMIT ${limit}`);
+    return this.leaders(res.rows);
+  }
+
+  async xpLeaderboard(limit: number): Promise<LeaderRow[]> {
+    const res = await this.db.execute<{ tg: number; name: string; points: number; games: number }>(sql`
+      SELECT u.tg_user_id AS tg, u.first_name AS name, u.xp AS points,
+             (SELECT count(*)::int FROM game_players gp WHERE gp.user_id = u.id) AS games
+      FROM users u WHERE u.xp > 0 AND NOT u.is_banned ORDER BY u.xp DESC, u.id LIMIT ${limit}`);
+    return this.leaders(res.rows);
+  }
+
+  async xpRank(tgUserId: string): Promise<number | null> {
+    const res = await this.db.execute<{ rank: number }>(sql`
+      SELECT 1 + (SELECT count(*)::int FROM users o WHERE o.xp > u.xp AND NOT o.is_banned) AS rank
+      FROM users u WHERE u.tg_user_id = ${tgUserId}::bigint AND u.xp > 0`);
+    return res.rows[0]?.rank ?? null;
+  }
+
+  async saveDailyResult(day: string, tgUserId: string, r: DailyResult): Promise<boolean> {
+    const res = await this.db.execute(sql`
+      INSERT INTO daily_results (day, user_id, points, correct, total, total_ms)
+      VALUES (${day}::date, ${userIdOf(tgUserId)}, ${r.points}, ${r.correct}, ${r.total}, ${r.totalMs})
+      ON CONFLICT (day, user_id) DO NOTHING`);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async getDailyResult(day: string, tgUserId: string): Promise<DailyResult | null> {
+    const res = await this.db.execute<{
+      points: number;
+      correct: number;
+      total: number;
+      total_ms: number;
+    }>(sql`
+      SELECT points, correct, total, total_ms FROM daily_results WHERE day = ${day}::date AND user_id = ${userIdOf(tgUserId)}`);
+    const r = res.rows[0];
+    return r ? { points: r.points, correct: r.correct, total: r.total, totalMs: r.total_ms } : null;
+  }
+
+  async dailyLeaderboard(day: string, limit: number): Promise<LeaderRow[]> {
+    const res = await this.db.execute<{ tg: number; name: string; points: number; games: number }>(sql`
+      SELECT u.tg_user_id AS tg, u.first_name AS name, d.points, d.correct AS games
+      FROM daily_results d JOIN users u ON u.id = d.user_id
+      WHERE d.day = ${day}::date ORDER BY d.points DESC, d.total_ms ASC LIMIT ${limit}`);
+    return this.leaders(res.rows);
   }
 
   async getUserSummary(tgUserId: string): Promise<UserSummary | null> {

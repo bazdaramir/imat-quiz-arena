@@ -306,3 +306,81 @@ describe("admin API (Stage 3)", () => {
     expect((await app.inject({ method: "GET", url: "/admin" })).statusCode).toBe(302);
   });
 });
+
+describe("admin API: question bank", () => {
+  it("searches, previews, edits with a new version and enforces publish rights", async () => {
+    const { app, login, repo } = await setup();
+    const q = repo.addQuestion({
+      topicPath: "physics",
+      text: "What is the unit of power?",
+      options: ["Watt", "Joule", "Newton"],
+    });
+    const { cookie, csrf } = await login("10");
+    const h = { cookie, "x-csrf-token": csrf };
+    const list = await app.inject({
+      method: "GET",
+      url: "/api/v1/questions?q=unit%20of%20power",
+      headers: { cookie },
+    });
+    expect((list.json() as { items: { publicId: string }[] }).items.map((i) => i.publicId)).toEqual([
+      q.publicId,
+    ]);
+    const detail = (
+      await app.inject({ method: "GET", url: `/api/v1/questions/${q.publicId}`, headers: { cookie } })
+    ).json() as {
+      topicId: string;
+    };
+    expect(
+      (
+        await app.inject({
+          method: "GET",
+          url: `/api/v1/questions/${q.publicId}/card.png`,
+          headers: { cookie },
+        })
+      ).statusCode,
+    ).toBe(200);
+    const payload = {
+      topicId: detail.topicId,
+      difficulty: 1,
+      text: "What is the SI unit of power?",
+      options: ["Watt", "Joule", "Newton"],
+      correctIndex: 0,
+      explanation: null,
+      sourceRef: null,
+      imageAssetId: null,
+      imageRef: null,
+    };
+    const body = { payload, status: "PUBLISHED", title: null, tags: [] };
+    const editor = await login("12");
+    const refused = await app.inject({
+      method: "PUT",
+      url: `/api/v1/questions/${q.publicId}`,
+      payload: body,
+      headers: { cookie: editor.cookie, "x-csrf-token": editor.csrf },
+    });
+    expect(refused.statusCode).toBe(403);
+    const invalid = await app.inject({
+      method: "PUT",
+      url: `/api/v1/questions/${q.publicId}`,
+      payload: { ...body, payload: { ...payload, options: ["a"] } },
+      headers: h,
+    });
+    expect(invalid.statusCode).toBe(422);
+    const ok = await app.inject({
+      method: "PUT",
+      url: `/api/v1/questions/${q.publicId}`,
+      payload: body,
+      headers: h,
+    });
+    expect(ok.json()).toEqual({ ok: true, unchanged: false });
+    expect(q.text).toBe("What is the SI unit of power?");
+    expect(q.versions).toHaveLength(2);
+    await app.inject({
+      method: "PUT",
+      url: `/api/v1/questions/${q.publicId}`,
+      payload: { ...body, status: "ARCHIVED" },
+      headers: h,
+    });
+    expect(await repo.listCandidates(null)).not.toContainEqual(expect.objectContaining({ questionId: q.id }));
+  });
+});
