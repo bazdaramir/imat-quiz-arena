@@ -67,3 +67,13 @@ Append-only, dated. Each entry: decision → why. Revisit with the client via `O
 49. **Secrets**: `WEBHOOK_SECRET` and `CALLBACK_HMAC_SECRET` default to values derived from the bot token (serverless only).
 50. **Practice**: private chat, no timer, +2 XP only on the first attempt of a question per day if correct. **Daily challenge**: 5 questions fixed per Europe/Rome day, one attempt, speed scoring over 30 s, XP 5 per correct + 20 for finishing. Neither writes `answers` rows (Stage 7 analytics will need that).
 51. **Leaderboards** are text for now: group points (week / all time) and global XP. `/top` tiers, seasons and ranked rating are not built.
+
+## 2026-12-13 — Ranked play, extra modes, administration
+
+52. **Rating** uses OpenSkill per calendar month ("season"). A game is rated with at least 3 players and 5 questions; 5 placement games before a tier is shown; tiers are percentiles of placed players and Master also needs 30 rated games. A new season starts from a softened copy of the previous rating.
+53. **Missions** (answer 10, play a group game, finish the daily) reset at 00:00 UTC and are counted in Redis; rewards go through the idempotent XP ledger.
+54. **Question reports:** one open report per player and question; 3 open reports move the question to Draft until a moderator decides.
+55. **Fast-answer flag:** median correct-answer time under 1 s over at least 20 answers. It only marks the player for review; nothing is blocked automatically.
+56. **Scheduled work** (weekly digest on Sunday, 30-day draft expiry, flags) runs hourly in the long-running server and once a day through `/api/cron` on Vercel. Set `CRON_SECRET` so only Vercel can call it.
+57. **Data deletion** removes name, username and language, closes dashboard sessions and archives unfinished drafts. Game results and approved questions stay, shown as "Deleted user"; the Telegram numeric id is kept so bans still apply.
+58. **Speed round** is a normal group game with 10 s per question, 3 s reveal and 10 questions.

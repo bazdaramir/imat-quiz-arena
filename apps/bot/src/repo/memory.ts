@@ -1,10 +1,23 @@
-import type { GameSettings, QuestionCandidate, SubmissionStatus } from "@imat/core";
+import {
+  streakOf,
+  type GameSettings,
+  type PlayerProgress,
+  type QuestionCandidate,
+  type SubmissionStatus,
+} from "@imat/core";
 import { parseGroupSettings, type GroupSettings, type StaffRole } from "@imat/shared";
 import { flattenTopics } from "../db/seed-data.ts";
 import type {
   AdminRole,
   BotStats,
+  AdminUserRow,
+  AuditRow,
   ContributorStats,
+  Overview,
+  RankRow,
+  ReportRow,
+  SeasonRating,
+  TopicStat,
   DailyResult,
   LeaderRow,
   NotificationJob,
@@ -893,6 +906,280 @@ export class MemoryRepo implements Repo {
         points: v.points,
         games: v.correct,
       }));
+  }
+
+  // ───────────── progression, reports, administration ─────────────
+
+  ratings = new Map<string, SeasonRating & { ordinal: number; season: string; tg: string }>();
+  topicRows = new Map<string, TopicStat>();
+  achievements = new Map<string, string[]>();
+  survival = new Map<string, number>();
+  reports: { publicId: string; tg: string; reason: string; status: string }[] = [];
+  chatSettings: { chatId: string; kind: string; payload: Record<string, unknown> }[] = [];
+  flags: { tg: string; status: string }[] = [];
+  ratedGames = new Set<string>();
+
+  async getSeasonRating(season: string, tg: string): Promise<SeasonRating | null> {
+    const r = this.ratings.get(`${season}|${tg}`);
+    return r ? { mu: r.mu, sigma: r.sigma, ratedGames: r.ratedGames } : null;
+  }
+
+  async getPreviousRating(season: string, tg: string): Promise<SeasonRating | null> {
+    const prev = [...this.ratings.values()]
+      .filter((r) => r.tg === tg && r.season < season)
+      .sort((a, b) => b.season.localeCompare(a.season))[0];
+    return prev ? { mu: prev.mu, sigma: prev.sigma, ratedGames: prev.ratedGames } : null;
+  }
+
+  async saveSeasonRating(season: string, tg: string, r: SeasonRating & { ordinal: number }): Promise<void> {
+    this.ratings.set(`${season}|${tg}`, { ...r, season, tg });
+  }
+
+  private placed(season: string, minGames: number) {
+    return [...this.ratings.values()]
+      .filter((r) => r.season === season && r.ratedGames >= minGames && !this.users.get(r.tg)?.banned)
+      .sort((a, b) => b.ordinal - a.ordinal);
+  }
+
+  async seasonBoard(season: string, minGames: number, limit: number): Promise<RankRow[]> {
+    return this.placed(season, minGames)
+      .slice(0, limit)
+      .map((r) => ({ tg: r.tg, name: this.nameOf(r.tg), ordinal: r.ordinal, ratedGames: r.ratedGames }));
+  }
+
+  async seasonPosition(season: string, tg: string, minGames: number) {
+    const list = this.placed(season, minGames);
+    const position = list.findIndex((r) => r.tg === tg);
+    return position < 0 ? null : { position, total: list.length };
+  }
+
+  async markGameRated(gameId: string): Promise<void> {
+    this.ratedGames.add(gameId);
+  }
+
+  async addTopicStats(
+    tg: string,
+    topic: string,
+    answered: number,
+    correct: number,
+    totalMs: number,
+  ): Promise<void> {
+    const key = `${tg}|${topic}`;
+    const row = this.topicRows.get(key) ?? { topic, answered: 0, correct: 0, totalMs: 0 };
+    row.answered += answered;
+    row.correct += correct;
+    row.totalMs += totalMs;
+    this.topicRows.set(key, row);
+  }
+
+  async topicStats(tg: string): Promise<TopicStat[]> {
+    return [...this.topicRows.entries()]
+      .filter(([k]) => k.startsWith(`${tg}|`))
+      .map(([, v]) => ({ ...v }))
+      .sort((a, b) => b.answered - a.answered);
+  }
+
+  async playerProgress(tg: string, today: string): Promise<PlayerProgress> {
+    const played = [...this.results.values()].filter((rows) => rows.some((r) => r.tgUserId === tg));
+    return {
+      games: played.length,
+      wins: played.filter((rows) => rows.length > 1 && rows.some((r) => r.tgUserId === tg && r.rank === 1))
+        .length,
+      correct: (await this.topicStats(tg)).reduce((s, r) => s + r.correct, 0),
+      dailyStreak: streakOf(
+        [...this.daily.keys()].filter((k) => k.endsWith(`:${tg}`)).map((k) => k.slice(0, 10)),
+        today,
+      ),
+      survivalBest: this.survival.get(tg) ?? 0,
+      approvedQuestions: [...this.submissions.values()].filter(
+        (s) => s.authorTg === tg && s.status === "APPROVED",
+      ).length,
+    };
+  }
+
+  async awardAchievement(tg: string, code: string): Promise<boolean> {
+    const list = this.achievements.get(tg) ?? [];
+    if (list.includes(code)) return false;
+    this.achievements.set(tg, [...list, code]);
+    return true;
+  }
+
+  async listAchievements(tg: string): Promise<string[]> {
+    return this.achievements.get(tg) ?? [];
+  }
+
+  async saveSurvival(tg: string, score: number): Promise<boolean> {
+    if ((this.survival.get(tg) ?? -1) >= score) return false;
+    this.survival.set(tg, score);
+    return true;
+  }
+
+  async survivalBoard(limit: number) {
+    return [...this.survival.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, limit)
+      .map(([tg, best]) => ({ tg, name: this.nameOf(tg), points: best, games: 0 }));
+  }
+
+  async createReport(publicId: string, tg: string, reason: string): Promise<number | null> {
+    if (!this.questions.some((q) => q.publicId === publicId)) return null;
+    if (this.reports.some((r) => r.publicId === publicId && r.tg === tg && r.status === "OPEN")) return null;
+    this.reports.push({ publicId, tg, reason, status: "OPEN" });
+    return this.reports.filter((r) => r.publicId === publicId && r.status === "OPEN").length;
+  }
+
+  async listReports(): Promise<ReportRow[]> {
+    const open = this.reports.filter((r) => r.status === "OPEN");
+    return [...new Set(open.map((r) => r.publicId))].map((publicId) => {
+      const q = this.questions.find((x) => x.publicId === publicId)!;
+      const mine = open.filter((r) => r.publicId === publicId);
+      return {
+        publicId,
+        snippet: q.text.slice(0, 160),
+        status: q.status,
+        count: mine.length,
+        reasons: mine.map((r) => r.reason),
+      };
+    });
+  }
+
+  async resolveReports(publicId: string, status: "RESOLVED" | "DISMISSED"): Promise<void> {
+    for (const r of this.reports) if (r.publicId === publicId && r.status === "OPEN") r.status = status;
+  }
+
+  async setQuestionStatus(publicId: string, status: "DRAFT" | "PUBLISHED" | "ARCHIVED"): Promise<void> {
+    const q = this.questions.find((x) => x.publicId === publicId);
+    if (q) q.status = status;
+  }
+
+  async updateGroupSettings(chatId: string, patch: Record<string, unknown>): Promise<void> {
+    const g = this.groups.get(chatId);
+    if (g) g.settings = { ...(g.settings as object), ...patch };
+  }
+
+  async activeGroups() {
+    return [...this.groups.entries()].map(([chatId, g]) => ({
+      chatId,
+      settings: g.settings,
+      timezone: "Asia/Tehran",
+    }));
+  }
+
+  async enqueueChatNotification(
+    chatId: string,
+    kind: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    await this.enqueueNotification(chatId, kind, payload);
+  }
+
+  async searchUsers(q: string, limit: number): Promise<AdminUserRow[]> {
+    const needle = q.toLowerCase();
+    const out: AdminUserRow[] = [];
+    for (const u of this.users.values()) {
+      if (needle && !`${u.firstName} ${u.username ?? ""} ${u.tgUserId}`.toLowerCase().includes(needle))
+        continue;
+      out.push({
+        tg: u.tgUserId,
+        name: u.firstName,
+        username: u.username ?? null,
+        xp: u.xp,
+        level: u.level,
+        games: [...this.results.values()].filter((rows) => rows.some((r) => r.tgUserId === u.tgUserId))
+          .length,
+        banned: u.banned,
+        restricted: this.restricted.has(u.tgUserId),
+        roles: await this.getStaffRoles(u.tgUserId),
+        openFlags: this.flags.filter((f) => f.tg === u.tgUserId && f.status === "OPEN").length,
+      });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  async setUserRestrictions(tg: string, patch: { banned?: boolean; restricted?: boolean }): Promise<void> {
+    const u = this.users.get(tg);
+    if (u && patch.banned !== undefined) u.banned = patch.banned;
+    if (patch.restricted === true) this.restricted.add(tg);
+    if (patch.restricted === false) this.restricted.delete(tg);
+  }
+
+  async anonymizeUser(tg: string): Promise<void> {
+    const u = this.users.get(tg);
+    if (u)
+      Object.assign(u, { firstName: "Deleted user", lastName: null, username: null, languageCode: null });
+    this.activeSubmission.delete(tg);
+    await this.deleteUserSessions(tg);
+  }
+
+  async expireDrafts(olderThanMs: number): Promise<number> {
+    let n = 0;
+    for (const s of this.submissions.values()) {
+      if (s.status === "DRAFT" && s.updatedAt < olderThanMs) {
+        s.status = "ARCHIVED";
+        n++;
+      }
+    }
+    return n;
+  }
+
+  async flagFastAnswerers(minAnswers: number, medianMs: number): Promise<number> {
+    let n = 0;
+    for (const tg of new Set(this.answers.map((a) => a.tgUserId))) {
+      const ms = this.answers
+        .filter((a) => a.tgUserId === tg && a.correct)
+        .map((a) => a.latencyMs)
+        .sort((a, b) => a - b);
+      if (
+        ms.length >= minAnswers &&
+        ms[Math.floor(ms.length / 2)]! < medianMs &&
+        !this.flags.some((f) => f.tg === tg)
+      ) {
+        this.flags.push({ tg, status: "OPEN" });
+        n++;
+      }
+    }
+    return n;
+  }
+
+  async clearFlags(tg: string): Promise<void> {
+    for (const f of this.flags) if (f.tg === tg) f.status = "CLEARED";
+  }
+
+  async listAudit(limit: number): Promise<AuditRow[]> {
+    return this.audit
+      .slice(-limit)
+      .reverse()
+      .map((a) => ({
+        actor: a.actorTg,
+        action: a.action,
+        entityType: a.entityType,
+        entityId: a.entityId,
+        at: Date.now(),
+      }));
+  }
+
+  async overview(): Promise<Overview> {
+    return {
+      users: this.users.size,
+      activeWeek: this.users.size,
+      questions: this.questions.filter((q) => q.status === "PUBLISHED").length,
+      drafts: this.questions.filter((q) => q.status === "DRAFT").length,
+      pendingSubmissions: [...this.submissions.values()].filter(
+        (s) => s.status === "PENDING_REVIEW" || s.status === "UNDER_REVIEW",
+      ).length,
+      games: this.games.size,
+      gamesWeek: this.games.size,
+      openReports: this.reports.filter((r) => r.status === "OPEN").length,
+    };
+  }
+
+  async gameQuestionIds(shortId: string): Promise<string[]> {
+    const g = [...this.games.values()].find((x) => x.shortId === shortId && x.status === "FINISHED");
+    return (g?.questions ?? []).flatMap(
+      (gq) =>
+        this.questions.find((q) => q.versions.some((v) => v.versionId === gq.versionId))?.publicId ?? [],
+    );
   }
 
   async getUserSummary(tgUserId: string): Promise<UserSummary | null> {

@@ -11,7 +11,8 @@ import type { Repo } from "../src/repo/types.ts";
 import { OutboundQueue } from "../src/telegram/outbound-queue.ts";
 import { BOT_INFO, FakeTelegram } from "./fake-telegram.ts";
 import type { Distributed } from "../src/runtime/distributed.ts";
-import type { Kv } from "../src/state/kv.ts";
+import { MemoryKv, type Kv } from "../src/state/kv.ts";
+import { ProgressService } from "../src/progress/service.ts";
 import { mulberry32 } from "@imat/core";
 
 export const SECRET = "test-callback-secret-0123456789";
@@ -32,6 +33,8 @@ export interface World {
   metrics: Metrics;
   /** Telegram files the fake getFile/download returns, by file_id. */
   files: Map<string, Buffer>;
+  kv: Kv;
+  progress: ProgressService;
 }
 
 export function makeWorld(shared?: Pick<World, "repo" | "snapshots" | "fake">): World {
@@ -52,9 +55,12 @@ export function makeWorldWith(
   const holder: { runtime?: GameRuntime } = {};
   const files = new Map<string, Buffer>();
   const cards = new CardService(repo, stubRenderer, silentLogger, metrics);
+  const kv = extra.kv ?? new MemoryKv();
+  const progress = new ProgressService(repo, kv);
   const bot = createBot({
     cards,
-    kv: extra.kv,
+    kv,
+    progress,
     token: "123:TEST",
     botInfo: BOT_INFO,
     get runtime() {
@@ -73,6 +79,7 @@ export function makeWorldWith(
   }) as unknown as Bot;
   fake.install(bot);
   holder.runtime = new GameRuntime({
+    progress,
     api: bot.api,
     repo,
     snapshots,
@@ -86,7 +93,7 @@ export function makeWorldWith(
     defaultTz: "Asia/Tehran",
     rng: mulberry32(1234),
   });
-  return { repo, snapshots, fake, bot, runtime: holder.runtime, metrics, files };
+  return { repo, snapshots, fake, bot, runtime: holder.runtime, metrics, files, kv, progress };
 }
 
 export function seededRepo(n: number): MemoryRepo {

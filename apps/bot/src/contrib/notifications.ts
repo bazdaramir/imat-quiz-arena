@@ -57,6 +57,9 @@ export class NotificationSender {
   }
 
   render(job: NotificationJob): { text: string; keyboard?: InlineKeyboard } {
+    // Digests and announcements carry ready-made (already escaped) HTML.
+    const html = (job.payload as { html?: string }).html;
+    if (html) return { text: html };
     const p = job.payload as {
       publicId?: string;
       message?: string | null;

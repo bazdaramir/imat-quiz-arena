@@ -4,7 +4,11 @@ A Telegram **group quiz bot** for IMAT candidates. Someone sends `/quiz` in a gr
 
 Fully server-authoritative: the server alone measures time and computes scores, the correct answer never leaves the server before a question closes, and every button is HMAC-signed.
 
-> Stage 1 of 5 is built: foundation, game engine and the classic in-chat MVP. See [docs/REQUIREMENTS-TRACE.md](docs/REQUIREMENTS-TRACE.md).
+> Built: group game, ranked seasons, solo modes, community questions with moderation, and an admin dashboard. Not yet run against real Telegram or a real Vercel project.
+
+![IMAT Quiz Arena](docs/showcase/01-cover.png)
+
+More product mockups (demo data, fictional players): [docs/showcase](docs/showcase).
 
 | Question card                           | Reveal                                  | Results                              |
 | --------------------------------------- | --------------------------------------- | ------------------------------------ |
@@ -36,16 +40,18 @@ BotFather settings: [docs/SETUP-BOTFATHER.md](docs/SETUP-BOTFATHER.md). Import f
 
 ## Commands
 
-| Where | Command                                                                                                                                                                                                          |
-| ----- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Group | `/quiz [5\|10\|15\|20] [topic]` (e.g. `/quiz 10 bio`, `/quiz genetics`), `/cancel`, `/settings` (admins), `/me`, `/help`, `/privacy`                                                                             |
-| DM    | `/start` (menu), `/submit` (suggest a question), `/mysubmissions`, `/guide`, `/me`, `/help`, `/privacy`; staff: `/admin` (dashboard login link), `/import` (CSV/JSON/XLSX preview → import), `/export`, `/stats` |
+| Where | Command                                                                                                                                                                                                                                                                                    |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Group | `/quiz [5\|10\|15\|20] [topic]` (e.g. `/quiz 10 bio`, `/quiz genetics`), `/speed [topic]`, `/top`, `/missions`, `/cancel`, `/settings` (admins), `/me`, `/help`, `/privacy`                                                                                                                |
+| DM    | `/start` (menu), `/submit` (suggest a question), `/mysubmissions`, `/guide`, `/practice`, `/daily`, `/survival`, `/top`, `/missions`, `/me`, `/deletemydata`, `/help`, `/privacy`; staff: `/admin` (dashboard login link), `/import` (CSV/JSON/XLSX preview → import), `/export`, `/stats` |
 
 ## Tests
 
 ```bash
 pnpm lint && pnpm format:check && pnpm typecheck
 pnpm test                                    # all packages
+pnpm --filter @imat/bot load-test 50 10      # 50 concurrent games, in-process
+pnpm --filter @imat/bot showcase             # regenerate the chat mockups (needs Edge or Chrome)
 pnpm --filter @imat/core test:coverage       # engine coverage (≥ 90 % branches enforced)
 ```
 
@@ -84,6 +90,11 @@ What they cover:
 - Stage 2 — Markdown + LaTeX content format, tables/images/Persian on cards, render worker pool, question bank v2 (public ids, tags, versions, audit log), import preview → commit, XLSX, export.
 - Stage 3 — "Suggest a question" wizard in the bot, moderation workflow, contributor notifications and XP, staff roles, admin dashboard (moderation center) at `/admin`.
 
-**Next:** Stage 4 (full admin dashboard) and Stage 5 (Solo Practice, Daily Challenge, more game modes). See [docs/DEVELOPMENT-ROADMAP.md](docs/DEVELOPMENT-ROADMAP.md).
+- Stage 4 — dashboard: overview, question bank, reports, users and roles, announcements, audit log.
+- Stage 5 — practice, daily challenge, survival, speed round.
+- Stage 6 — ranked seasons, achievements, missions, weekly group digest.
+- Stage 7 (part) — per-subject accuracy, question reports, fast-answer flags, data deletion, load test.
+
+**Not built:** Mini App, Quick Match, Tournament, private rooms, S3/R2 storage, Persian interface. See [docs/DEVELOPMENT-ROADMAP.md](docs/DEVELOPMENT-ROADMAP.md).
 
 **Try the dashboard locally** (no Telegram/DB needed): `pnpm --filter @imat/admin build && pnpm --filter @imat/bot demo:admin`, then open the printed login link.

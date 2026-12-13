@@ -18,6 +18,8 @@ import { SubmissionWizard } from "./wizard.ts";
 import { PlayService } from "../play/service.ts";
 import { CardService, defaultRenderer } from "../runtime/cards.ts";
 import { MemoryKv } from "../state/kv.ts";
+import { ProgressService } from "../progress/service.ts";
+import { registerExtraCommands } from "./extra-commands.ts";
 
 export interface BotDeps {
   token: string;
@@ -26,6 +28,8 @@ export interface BotDeps {
   apiRoot?: string;
   /** Session store for practice and daily challenge (default: in memory). */
   kv?: Kv;
+  /** Ranked rating, achievements and missions. */
+  progress?: ProgressService;
   /** Card service for practice and daily questions. */
   cards?: CardService;
   runtime: GameRuntime;
@@ -125,10 +129,13 @@ export function createBot(d: BotDeps): Bot<Ctx> {
   const seenUsers = new Map<string, number>();
   const rate = new Map<string, { n: number; since: number }>();
   const pendingImport = new Map<string, number>();
+  const kv = d.kv ?? new MemoryKv();
+  const progress = d.progress ?? new ProgressService(d.repo, kv);
   const play = new PlayService({
+    progress,
     repo: d.repo,
     cards: d.cards ?? new CardService(d.repo, defaultRenderer, d.log, d.metrics),
-    kv: d.kv ?? new MemoryKv(),
+    kv,
     secret: d.callbackSecret,
   });
   /** Solo modes only work in private chats; groups get a link. */
@@ -213,6 +220,9 @@ export function createBot(d: BotDeps): Bot<Ctx> {
     if (ctx.match === "submit") return wizard.start(ctx);
     if (ctx.match === "practice") return play.practiceMenu(ctx);
     if (ctx.match === "daily") return play.dailyMenu(ctx);
+    if (ctx.match === "survival") return play.survivalStart(ctx);
+    if (ctx.match.startsWith("report_"))
+      return play.reportGame(ctx, await d.repo.gameQuestionIds(ctx.match.slice("report_".length)));
     await ctx.reply(t("start.welcome"), {
       parse_mode: "HTML",
       reply_markup: wizard
@@ -237,6 +247,17 @@ export function createBot(d: BotDeps): Bot<Ctx> {
   bot.command("practice", (ctx) => dmOnly(ctx, "practice", () => play.practiceMenu(ctx)));
   bot.command("daily", (ctx) => dmOnly(ctx, "daily", () => play.dailyMenu(ctx)));
   bot.command("top", (ctx) => play.top(ctx));
+  bot.command("survival", (ctx) => dmOnly(ctx, "survival", () => play.survivalStart(ctx)));
+  const extras = registerExtraCommands(bot, {
+    repo: d.repo,
+    get runtime() {
+      return d.runtime;
+    },
+    progress,
+    secret: d.callbackSecret,
+    groupOf,
+    isChatAdmin,
+  });
 
   bot.command("admin", async (ctx) => {
     if (ctx.chat.type !== "private") return ctx.reply(t("dm.only"));
@@ -257,6 +278,24 @@ export function createBot(d: BotDeps): Bot<Ctx> {
 
   bot.command("privacy", (ctx) => ctx.reply(t("privacy.text"), { parse_mode: "HTML" }));
 
+  const profileExtras = async (tg: string): Promise<string> => {
+    const out: string[] = [];
+    const tier = await progress.rankLabel(tg);
+    if (tier) out.push(t("me.rankTier", { tier }));
+    const badges = await progress.achievementList(tg);
+    if (badges.length) out.push(t("me.achievements", { list: escapeHtml(badges.join(", ")) }));
+    const topics = (await d.repo.topicStats(tg)).slice(0, 6);
+    if (topics.length) {
+      const list = topics
+        .map(
+          (x) => `• ${escapeHtml(x.topic)}: ${Math.round((100 * x.correct) / x.answered)}% of ${x.answered}`,
+        )
+        .join("\n");
+      out.push(t("me.topics", { list }));
+    }
+    return out.length ? `\n${out.join("\n")}` : "";
+  };
+
   const sendMe = async (ctx: Ctx) => {
     const s = await d.repo.getUserSummary(String(ctx.from!.id));
     await ctx.reply(
@@ -269,7 +308,8 @@ export function createBot(d: BotDeps): Bot<Ctx> {
         answered: s?.answered ?? 0,
       }) +
         (s?.answered ? `\n${t("me.accuracy", { pct: Math.round((100 * s.correct) / s.answered) })}` : "") +
-        (await d.repo.xpRank(String(ctx.from!.id)).then((r) => (r ? `\n${t("me.rank", { rank: r })}` : ""))),
+        (await d.repo.xpRank(String(ctx.from!.id)).then((r) => (r ? `\n${t("me.rank", { rank: r })}` : ""))) +
+        (await profileExtras(String(ctx.from!.id))),
       { parse_mode: "HTML" },
     );
   };
@@ -315,30 +355,6 @@ export function createBot(d: BotDeps): Bot<Ctx> {
     const userId = String(ctx.from!.id);
     await d.runtime.cancelByCommand(chatId, { tgUserId: userId, name: displayName(ctx.from!) }, () =>
       isChatAdmin(chatId, userId),
-    );
-  });
-
-  bot.command("settings", async (ctx) => {
-    if (ctx.chat.type === "private") return ctx.reply(t("group.only"));
-    if (!(await isChatAdmin(String(ctx.chat.id), String(ctx.from!.id))))
-      return ctx.reply(t("settings.adminsOnly"));
-    const { settings: s } = await groupOf(ctx);
-    const onOff = (b: boolean) => t(b ? "on" : "off");
-    await ctx.reply(
-      t("settings.text", {
-        count: s.questionCount,
-        seconds: s.questionTimeSec,
-        min: s.minPlayers,
-        max: s.maxPlayers,
-        lobby: s.lobbyTimeoutSec,
-        lateJoin: onOff(s.lateJoin),
-        accuracy: onOff(s.accuracyMode),
-        streak: onOff(s.streakBonus),
-        digest: onOff(s.weeklyDigest),
-        tz: s.timezone,
-        lang: s.language,
-      }),
-      { parse_mode: "HTML" },
     );
   });
 
@@ -453,6 +469,10 @@ export function createBot(d: BotDeps): Bot<Ctx> {
     if (rate.size > 50_000) rate.clear();
 
     const chatId = String(chat.id);
+    if (data.kind === "w" && (data.action === "gst" || data.action === "del")) {
+      const toast = await extras.onCallback(ctx, data.action, data.arg);
+      return ctx.answerCallbackQuery(toast ? { text: toast } : {});
+    }
     if (data.kind === "w" && data.action.startsWith("x")) {
       const toast = await play.onCallback(ctx, data.action, data.arg, receivedAt);
       return ctx.answerCallbackQuery(toast ? { text: toast } : {});

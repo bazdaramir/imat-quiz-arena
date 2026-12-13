@@ -5,9 +5,11 @@
 import { createHash } from "node:crypto";
 import {
   basePointsFor,
+  DEFAULT_RATING,
   levelForXp,
   mulberry32,
   optionPermutation,
+  seasonKey,
   shuffle,
   MAX_OPTION_PERMUTATIONS,
 } from "@imat/core";
@@ -16,6 +18,7 @@ import { InlineKeyboard, InputMediaBuilder, type Context } from "grammy";
 import type { Repo, LeaderRow } from "../repo/types.ts";
 import type { CardRef, CardService } from "../runtime/cards.ts";
 import type { Kv } from "../state/kv.ts";
+import type { ProgressService } from "../progress/service.ts";
 import { signCallback } from "../telegram/callback.ts";
 import { LETTERS } from "../telegram/texts.ts";
 
@@ -44,6 +47,23 @@ interface DailySession {
   totalMs: number;
 }
 
+interface SurvivalSession {
+  seq: number;
+  current: Asked | null;
+  score: number;
+  lives: number;
+  seen: string[];
+}
+
+export const REPORT_REASONS = {
+  w: "Wrong answer key",
+  t: "Typo or unclear",
+  d: "Duplicate",
+  o: "Other",
+} as const;
+
+const SURVIVAL_LIVES = 3;
+const SURVIVAL_XP_CAP = 40;
 const DAILY_SIZE = 5;
 const DAILY_TIME_MS = 30_000;
 const DAY_TTL = 48 * 3600;
@@ -57,6 +77,9 @@ export interface PlayDeps {
   cards: CardService;
   kv: Kv;
   secret: string;
+  progress: ProgressService;
+  /** Open reports that auto-suspend a question (default 3). */
+  reportThreshold?: number;
   now?: () => number;
 }
 
@@ -225,6 +248,7 @@ export class PlayService {
         totalMs: Math.min(this.now() - q.sentAt, 600_000),
       },
     ]);
+    const publicId = await this.recordSolo(tg, q, correct, this.now() - q.sentAt);
     const letter = LETTERS[q.optionIds.indexOf(q.correctOptionId)]!;
     const caption = `${correct ? t("practice.correct", { xp }) : t("practice.wrong", { letter })}\n${t("practice.session", { correct: s.correct, answered: s.answered })}`;
     await this.reveal(
@@ -233,7 +257,11 @@ export class PlayService {
       1,
       0,
       caption,
-      new InlineKeyboard().text(t("practice.next"), this.cb("xnx")).text(t("practice.stop"), this.cb("xst")),
+      new InlineKeyboard()
+        .text(t("practice.next"), this.cb("xnx"))
+        .text(t("practice.stop"), this.cb("xst"))
+        .row()
+        .text(t("report.btn"), this.cb("xrp", publicId)),
     );
     return "";
   }
@@ -334,6 +362,7 @@ export class PlayService {
     await this.d.repo.addQuestionStats([
       { questionId: q.questionId, shown: 1, correct: correct ? 1 : 0, totalMs: Math.min(latency, 600_000) },
     ]);
+    await this.recordSolo(tg, q, correct, latency);
     const letter = LETTERS[q.optionIds.indexOf(q.correctOptionId)]!;
     await this.reveal(
       ctx,
@@ -353,12 +382,139 @@ export class PlayService {
       total: set.length,
       totalMs: s.totalMs,
     });
-    if (stored) await this.d.repo.awardXp(tg, xp, "DAILY", { type: "day", id: day }, (x) => levelForXp(x));
+    if (stored) {
+      await this.d.repo.awardXp(tg, xp, "DAILY", { type: "day", id: day }, (x) => levelForXp(x));
+      await this.d.progress.bumpMission(tg, "daily", 1);
+      const fresh = await this.d.progress.award(tg);
+      if (fresh.length) await ctx.reply(t("achievement.unlocked", { list: fresh.join(", ") }));
+    }
     await ctx.reply(
       `${t("daily.result", { points: s.points, correct: s.correct, total: set.length, xp })}\n\n${await this.dailyBoard(day)}`,
       { parse_mode: "HTML" },
     );
     return "";
+  }
+
+  private async recordSolo(tg: string, q: Asked, correct: boolean, ms: number): Promise<string> {
+    const c = (await this.d.cards.loadContents([q.versionId])).get(q.versionId);
+    await this.d.progress.onSoloAnswer(tg, c?.topicLabel ?? "Other", correct, ms);
+    return c?.publicId ?? "Q-UNKNOWN";
+  }
+
+  // ───────────── survival ─────────────
+
+  async survivalStart(ctx: Context): Promise<void> {
+    const tg = String(ctx.from!.id);
+    await ctx.reply(t("survival.intro", { lives: SURVIVAL_LIVES }), { parse_mode: "HTML" });
+    await this.survivalNext(ctx, tg, { seq: 0, current: null, score: 0, lives: SURVIVAL_LIVES, seen: [] });
+  }
+
+  /** Difficulty ramps up with the score. */
+  private async survivalNext(ctx: Context, tg: string, s: SurvivalSession): Promise<void> {
+    const all = await this.d.repo.listCandidates(null);
+    let pool = all.filter((c) => !s.seen.includes(c.questionId));
+    if (!pool.length) {
+      await this.survivalEnd(ctx, tg, s);
+      return;
+    }
+    const level = Math.min(5, 1 + Math.floor(s.score / 3));
+    const near = pool.filter((c) => Math.abs((c.difficulty ?? 3) - level) <= 1);
+    if (near.length) pool = near;
+    const pick = pool[Math.floor(Math.random() * pool.length)]!;
+    const q = await this.asked(pick.questionId, pick.questionVersionId);
+    if (!q) return;
+    s.seq += 1;
+    s.current = q;
+    s.seen.push(q.questionId);
+    await this.sendCard(ctx, q, 1, 0, "xvn", s.seq);
+    q.sentAt = this.now();
+    await this.d.kv.set(`survival:${tg}`, s, SESSION_TTL);
+  }
+
+  private async survivalEnd(ctx: Context, tg: string, s: SurvivalSession): Promise<void> {
+    await this.d.kv.del(`survival:${tg}`);
+    const best = await this.d.repo.saveSurvival(tg, s.score);
+    const xp = Math.min(SURVIVAL_XP_CAP, s.score * 2);
+    // One XP payment per day, so restarting cannot farm.
+    if (xp > 0) {
+      await this.d.repo.awardXp(tg, xp, "SURVIVAL", { type: "day", id: challengeDay(this.now()) }, (x) =>
+        levelForXp(x),
+      );
+    }
+    const fresh = await this.d.progress.award(tg);
+    const rows = await this.d.repo.survivalBoard(5);
+    const head =
+      t("survival.over", { score: s.score }) + (best && s.score > 0 ? ` ${t("survival.best")}` : "");
+    const parts = [
+      head,
+      fresh.length ? t("achievement.unlocked", { list: fresh.join(", ") }) : "",
+      rows.length ? leaderList(rows) : "",
+    ];
+    await ctx.reply(parts.filter(Boolean).join("\n\n"), { parse_mode: "HTML" });
+  }
+
+  private async survivalAnswer(ctx: Context, tg: string, arg: string): Promise<string> {
+    const [seqRaw, iRaw] = arg.split("-");
+    const s = await this.d.kv.get<SurvivalSession>(`survival:${tg}`);
+    const q = s?.current;
+    if (!s || !q || s.seq !== Number(seqRaw)) return t("practice.stale");
+    const chosen = q.optionIds[Number(iRaw)];
+    if (!chosen) return t("toast.badButton");
+    if (!(await this.d.kv.once(`survival-answer:${tg}:${q.questionId}:${s.seq}`, SESSION_TTL)))
+      return t("toast.alreadyAnswered");
+    const correct = chosen === q.correctOptionId;
+    if (correct) s.score += 1;
+    else s.lives -= 1;
+    s.current = null;
+    await this.d.kv.set(`survival:${tg}`, s, SESSION_TTL);
+    await this.recordSolo(tg, q, correct, this.now() - q.sentAt);
+    const letter = LETTERS[q.optionIds.indexOf(q.correctOptionId)]!;
+    const verdict = correct ? t("practice.correct", { xp: "" }) : t("practice.wrong", { letter });
+    const status = t("survival.status", { score: s.score, lives: "❤️".repeat(Math.max(0, s.lives)) || "—" });
+    await this.reveal(ctx, q, 1, 0, `${verdict}\n${status}`);
+    if (s.lives <= 0) await this.survivalEnd(ctx, tg, s);
+    else await this.survivalNext(ctx, tg, s);
+    return "";
+  }
+
+  // ───────────── question reports ─────────────
+
+  async reportMenu(ctx: Context, publicId: string): Promise<void> {
+    const kb = new InlineKeyboard();
+    for (const [code, label] of Object.entries(REPORT_REASONS))
+      kb.text(label, this.cb("xrr", `${publicId}-${code}`)).row();
+    await ctx.reply(t("report.pick", { id: publicId }), { reply_markup: kb });
+  }
+
+  /** Lists the questions of a finished game so a player can report one (deep link from results). */
+  async reportGame(ctx: Context, publicIds: string[]): Promise<void> {
+    if (!publicIds.length) {
+      await ctx.reply(t("report.none"));
+      return;
+    }
+    const kb = new InlineKeyboard();
+    publicIds.forEach((id, i) => kb.text(`Q${i + 1} · ${id}`, this.cb("xrp", id)).row());
+    await ctx.reply(t("report.which"), { reply_markup: kb });
+  }
+
+  private async report(tg: string, arg: string): Promise<string> {
+    const code = arg.slice(-1) as keyof typeof REPORT_REASONS;
+    const publicId = arg.slice(0, -2);
+    const reason = REPORT_REASONS[code];
+    if (!reason) return t("toast.badButton");
+    const open = await this.d.repo.createReport(publicId, tg, reason);
+    if (open === null) return t("report.duplicate");
+    if (open >= (this.d.reportThreshold ?? 3)) {
+      await this.d.repo.setQuestionStatus(publicId, "DRAFT");
+      await this.d.repo.appendAudit({
+        actorTg: null,
+        action: "question.auto_suspend",
+        entityType: "question",
+        entityId: publicId,
+        after: { reports: open },
+      });
+    }
+    return t("report.thanks");
   }
 
   // ───────────── leaderboards ─────────────
@@ -377,10 +533,20 @@ export class PlayService {
 
   async top(ctx: Context): Promise<void> {
     if (ctx.chat?.type === "private") {
+      const season = seasonKey(this.now());
+      const ranked = await this.d.repo.seasonBoard(season, DEFAULT_RATING.placementGames, 10);
+      const lines = await Promise.all(
+        ranked.map(
+          async (r, i) =>
+            `${i + 1}. ${escapeHtml(r.name)} — ${(await this.d.progress.rankLabel(r.tg)) ?? "—"}`,
+        ),
+      );
       const rows = await this.d.repo.xpLeaderboard(10);
-      await ctx.reply(rows.length ? t("top.global", { list: leaderList(rows) }) : t("top.empty"), {
-        parse_mode: "HTML",
-      });
+      const parts = [
+        lines.length ? t("top.season", { season, list: lines.join("\n") }) : "",
+        rows.length ? t("top.global", { list: leaderList(rows) }) : "",
+      ].filter(Boolean);
+      await ctx.reply(parts.join("\n\n") || t("top.empty"), { parse_mode: "HTML" });
       return;
     }
     const b = await this.groupBoard(String(ctx.chat!.id), false);
@@ -431,6 +597,13 @@ export class PlayService {
         return this.dailyStart(ctx, tg, arg);
       case "xdn":
         return this.dailyAnswer(ctx, tg, arg, receivedAt);
+      case "xvn":
+        return this.survivalAnswer(ctx, tg, arg);
+      case "xrp":
+        await this.reportMenu(ctx, arg);
+        return "";
+      case "xrr":
+        return this.report(tg, arg);
       default:
         return t("toast.badButton");
     }

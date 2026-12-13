@@ -14,6 +14,7 @@ import { NotificationSender } from "../contrib/notifications.ts";
 import { ContributionService } from "../contrib/service.ts";
 import { createDb } from "../db/client.ts";
 import { createServer, WEBHOOK_PATH } from "../http/server.ts";
+import { runMaintenance } from "../progress/maintenance.ts";
 import { createLogger } from "../logger.ts";
 import { Metrics } from "../metrics.ts";
 import { PgRepo } from "../repo/pg.ts";
@@ -21,10 +22,13 @@ import { CardService, defaultRenderer } from "../runtime/cards.ts";
 import { RedisChatLock } from "../runtime/distributed.ts";
 import { GameRuntime } from "../runtime/game-runtime.ts";
 import { RedisKv } from "../state/kv.ts";
+import { ProgressService } from "../progress/service.ts";
 import { RedisSnapshotStore } from "../state/snapshot.ts";
 import { OutboundQueue } from "../telegram/outbound-queue.ts";
 import { readServerlessEnv } from "./env.ts";
 import { QStashScheduler, registerTickRoute } from "./qstash.ts";
+
+const CRON_PATH = "/api/cron";
 
 async function build(): Promise<FastifyInstance> {
   const env = readServerlessEnv();
@@ -39,6 +43,7 @@ async function build(): Promise<FastifyInstance> {
   const renderPreview = async (input: QuestionCardInput) => (await renderQuestionCard(input)).png;
   const contrib = new ContributionService({ repo, store: assetStore, log });
 
+  const progress = new ProgressService(repo, new RedisKv(redis));
   let runtime: GameRuntime | null = null;
   const bot = createBot({
     token: env.botToken,
@@ -57,6 +62,7 @@ async function build(): Promise<FastifyInstance> {
     contrib,
     renderPreview,
     kv: new RedisKv(redis),
+    progress,
     cards,
     createLoginLink: loginLinkFactory(repo, env.appUrl),
     downloadFile: async (fileId) => {
@@ -70,6 +76,7 @@ async function build(): Promise<FastifyInstance> {
   await bot.init();
 
   runtime = new GameRuntime({
+    progress,
     api: bot.api,
     repo,
     snapshots: new RedisSnapshotStore(redis),
@@ -117,6 +124,15 @@ async function build(): Promise<FastifyInstance> {
     },
     extra: (server) => {
       registerTickRoute(server, env, log, (timer) => runtime!.tick(timer));
+      // Daily Vercel cron: weekly digest, draft expiry, anti-cheat flags, queued notifications.
+      server.get(CRON_PATH, async (req, reply) => {
+        const secret = process.env.CRON_SECRET;
+        if (secret && req.headers.authorization !== `Bearer ${secret}`)
+          return reply.code(401).send({ ok: false });
+        const result = await runMaintenance(repo, new RedisKv(redis));
+        await notifications.flush();
+        return { ok: true, ...result };
+      });
       // No background loop here: deliver queued notifications before the response goes out.
       server.addHook("onSend", async (req) => {
         if (req.method === "POST" && (req.url === WEBHOOK_PATH || req.url.startsWith("/api/v1/"))) {

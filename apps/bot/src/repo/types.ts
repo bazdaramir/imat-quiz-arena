@@ -1,4 +1,5 @@
 import type { GameSettings, QuestionCandidate, SubmissionStatus } from "@imat/core";
+import type { ExtraRepo } from "./extra-types.ts";
 import type { GroupSettings, StaffRole } from "@imat/shared";
 
 export interface TgUserInfo {
@@ -279,7 +280,9 @@ export interface BotStats {
  * Everything the bot needs from persistence. Implemented by PgRepo (production) and MemoryRepo
  * (tests). User references are Telegram user ids; implementations resolve internal ids.
  */
-export interface Repo {
+export * from "./extra-types.ts";
+
+export interface Repo extends ExtraRepo {
   upsertUser(u: TgUserInfo): Promise<void>;
   upsertGroup(
     g: { tgChatId: string; title: string; type: string },
@@ -438,6 +441,9 @@ export interface Repo {
   saveDailyResult(day: string, tgUserId: string, r: DailyResult): Promise<boolean>;
   getDailyResult(day: string, tgUserId: string): Promise<DailyResult | null>;
   dailyLeaderboard(day: string, limit: number): Promise<LeaderRow[]>;
+
+  /** Public ids of a game's questions, in play order. */
+  gameQuestionIds(shortId: string): Promise<string[]>;
 
   getUserSummary(tgUserId: string): Promise<UserSummary | null>;
   getStats(): Promise<BotStats>;

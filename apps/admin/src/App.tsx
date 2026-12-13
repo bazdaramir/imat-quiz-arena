@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { AuditPage, OverviewPage, ReportsPage, UsersPage } from "./Admin.tsx";
 import { api, ApiError, setCsrf, type Me } from "./api.ts";
 import { Queue } from "./Queue.tsx";
 import { QuestionEdit, QuestionList } from "./Questions.tsx";
@@ -110,12 +111,30 @@ export function App() {
         >
           <span className="dot" /> IMAT Quiz Arena <small>Admin</small>
         </a>
-        <button className="btn" onClick={() => go("/")}>
-          Moderation
-        </button>
-        <button className="btn" onClick={() => go("/questions")}>
-          Questions
-        </button>
+        <nav className="nav">
+          {(
+            [
+              ["/", "Moderation", "submission.read"],
+              ["/overview", "Overview", "stats.read"],
+              ["/questions", "Questions", "question.read"],
+              ["/reports", "Reports", "submission.review"],
+              ["/users", "Users", "user.read"],
+              ["/audit", "Audit", "audit.read"],
+            ] as const
+          )
+            .filter(([, , permission]) => me.permissions.includes(permission))
+            .map(([to, label]) => (
+              <button
+                key={to}
+                className="tab"
+                aria-selected={path === to}
+                aria-current={path === to ? "page" : undefined}
+                onClick={() => go(to)}
+              >
+                {label}
+              </button>
+            ))}
+        </nav>
         <span className="spacer" />
         <span className="meta">
           {me.name || me.tg} · {me.roles.join(", ").toLowerCase().replace(/_/g, " ")}
@@ -132,6 +151,14 @@ export function App() {
           <QuestionEdit id={questionMatch[1]!} me={me} onBack={() => go("/questions")} />
         ) : path === "/questions" ? (
           <QuestionList onOpen={(id) => go(`/q/${id}`)} />
+        ) : path === "/overview" ? (
+          <OverviewPage me={me} />
+        ) : path === "/reports" ? (
+          <ReportsPage me={me} onOpen={(id) => go(`/q/${id}`)} />
+        ) : path === "/users" ? (
+          <UsersPage me={me} />
+        ) : path === "/audit" ? (
+          <AuditPage />
         ) : reviewMatch ? (
           <Review id={reviewMatch[1]!} me={me} onBack={() => go("/")} />
         ) : (

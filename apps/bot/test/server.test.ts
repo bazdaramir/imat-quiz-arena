@@ -71,7 +71,10 @@ describe("HTTP server", () => {
     expect(w.fake.byMethod("sendMessage").at(-1)!.payload.text).toBe("Only group admins can view settings.");
     w.fake.admins.add("1003");
     await w.bot.handleUpdate(commandUpdate(user(3), "/settings"));
-    expect(w.fake.byMethod("sendMessage").at(-1)!.payload.text).toContain("Time per question: 20s");
+    const panel = w.fake.byMethod("sendMessage").at(-1)!.payload.reply_markup.inline_keyboard.flat() as {
+      text: string;
+    }[];
+    expect(panel.map((b) => b.text)).toContain("⏱ 20s");
     await w.bot.handleUpdate(commandUpdate(user(3), "/quiz", dm));
     expect(w.fake.byMethod("sendMessage").at(-1)!.payload.text).toContain("works in groups");
   });

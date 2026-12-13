@@ -118,7 +118,10 @@ describe("integration: 1 group, 6 players, 10 questions", () => {
     );
     // XP: floor(points/100) + 5 + podium.
     expect(results[0]!.xpGained).toBe(Math.floor(expected[0]!.points / 100) + 5 + 20);
-    expect(w.repo.users.get(results[0]!.tgUserId)!.xp).toBe(results[0]!.xpGained);
+    // Achievement and mission bonuses are booked in the ledger, on top of the game XP.
+    const winner = results[0]!.tgUserId;
+    const bonus = w.repo.xpLedger.filter((x) => x.tg === winner).reduce((sum, x) => sum + x.amount, 0);
+    expect(w.repo.users.get(winner)!.xp).toBe(results[0]!.xpGained + bonus);
 
     // Results photo has Play again + My stats buttons, caption lists everyone.
     const resultsCall = w.fake.byMethod("sendPhoto").at(-1)!;

@@ -384,3 +384,43 @@ describe("admin API: question bank", () => {
     expect(await repo.listCandidates(null)).not.toContainEqual(expect.objectContaining({ questionId: q.id }));
   });
 });
+
+describe("administration pages", () => {
+  it("serves overview, users, reports, announcements and audit with role checks", async () => {
+    const { repo, app, login } = await setup();
+    const admin = await login("13");
+    const editor = await login("12");
+    const call = (who: typeof admin, method: "GET" | "POST", url: string, payload?: object) =>
+      app.inject({
+        method,
+        url: `/api/v1${url}`,
+        payload,
+        headers: { cookie: who.cookie, "x-csrf-token": who.csrf, origin: ORIGIN },
+      });
+
+    expect((await call(admin, "GET", "/overview")).json()).toMatchObject({ questions: 30 });
+    expect((await call(editor, "GET", "/users")).statusCode).toBe(403);
+    expect((await call(admin, "GET", "/users?q=alice")).json().items).toHaveLength(1);
+    expect((await call(admin, "POST", "/users/20", { banned: true })).statusCode).toBe(200);
+    expect(repo.users.get("20")!.banned).toBe(true);
+    // An admin cannot touch other staff or hand out roles.
+    expect((await call(admin, "POST", "/users/10", { banned: true })).statusCode).toBe(403);
+    expect((await call(admin, "POST", "/users/20", { roles: ["ADMIN"] })).statusCode).toBe(403);
+
+    const id = repo.questions[0]!.publicId;
+    await repo.createReport(id, "20", "Duplicate");
+    expect((await call(admin, "GET", "/reports")).json().items[0]).toMatchObject({ publicId: id, count: 1 });
+    expect((await call(admin, "POST", `/reports/${id}`, { action: "suspend" })).statusCode).toBe(200);
+    expect(repo.questions[0]!.status).toBe("DRAFT");
+
+    await repo.upsertGroup({ tgChatId: "-100", title: "G", type: "supergroup" }, "Europe/Rome");
+    expect((await call(admin, "POST", "/announcements", { text: "Hello <all>" })).json()).toMatchObject({
+      groups: 1,
+    });
+    expect((await call(admin, "POST", "/announcements", { text: "x" })).statusCode).toBe(400);
+    const actions = (await call(admin, "GET", "/audit"))
+      .json()
+      .items.map((a: { action: string }) => a.action);
+    expect(actions).toContain("announcement.send");
+  });
+});

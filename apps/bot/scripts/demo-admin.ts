@@ -4,6 +4,9 @@
  * Prints a one-time login link for a demo moderator.
  */
 import { fileURLToPath } from "node:url";
+import { readFileSync } from "node:fs";
+import { importQuestionsFile } from "../src/import/importer.ts";
+import { levelForXp } from "@imat/core";
 import { renderQuestionCard, reencodeImage, renderResultsCard } from "@imat/render";
 import { Bot } from "grammy";
 import { loginLinkFactory } from "../src/api/admin.ts";
@@ -23,10 +26,10 @@ repo.assetBytes = store.data;
 const contrib = new ContributionService({ repo, store, log });
 
 await repo.upsertUser({ tgUserId: "100", firstName: "Mina", username: "mina_mod" });
-repo.staff.set("100", ["MODERATOR"]);
+repo.staff.set("100", ["SUPER_ADMIN"]);
 for (const [tg, name, user] of [
   ["200", "Sara", "sara_bio"],
-  ["201", "امیرحسین", "amir_chem"],
+  ["201", "Davide", "davide_chem"],
   ["202", "Luca", null],
 ] as const) {
   await repo.upsertUser({ tgUserId: tg, firstName: name, username: user });
@@ -94,6 +97,34 @@ repo.addQuestion({
   options: ["Watt", "Joule", "Newton"],
 });
 
+// Demo players, group, reports and audit entries for the overview, users, reports and audit pages.
+for (const [tg, name, username, xp] of [
+  ["300", "Sofia", "sofia", 1840],
+  ["301", "Nora", "nora_med", 1310],
+  ["302", "Yusuf", "yusuf", 960],
+  ["303", "Marta", null, 420],
+] as const) {
+  await repo.upsertUser({ tgUserId: tg, firstName: name, username });
+  await repo.awardXp(tg, xp, "DEMO", { type: "demo", id: tg }, levelForXp);
+}
+await repo.upsertGroup({ tgChatId: "-100500", title: "IMAT Prep Group", type: "supergroup" }, "Europe/Rome");
+const [ph, power] = repo.questions;
+await repo.createReport(ph!.publicId, "300", "Wrong answer key");
+await repo.createReport(ph!.publicId, "301", "Typo or unclear");
+await repo.createReport(power!.publicId, "302", "Duplicate");
+for (const [action, entityId] of [
+  ["submission.approve", "S-104"],
+  ["question.update", ph!.publicId],
+  ["announcement.send", "weekly"],
+] as const) {
+  await repo.appendAudit({ actorTg: "100", action, entityType: "demo", entityId });
+}
+
+const sample = readFileSync(new URL("../../../samples/questions.sample.csv", import.meta.url));
+await importQuestionsFile(repo, sample, "questions.sample.csv", { store, createdByTg: null });
+// Placeholder finished games so the overview counters are not empty (demo only).
+for (let i = 0; i < 14; i++) repo.games.set(`demo-${i}`, {} as never);
+
 const app = createServer({
   bot: new Bot("123:demo", {
     botInfo: { id: 1, is_bot: true, first_name: "demo", username: "demo_bot" } as never,
@@ -113,4 +144,4 @@ const app = createServer({
 });
 await app.listen({ host: "127.0.0.1", port });
 const link = loginLinkFactory(repo, origin, () => Date.now() + 55 * 60_000); // demo: valid for an hour
-console.log(`\nDemo dashboard ready. Log in as moderator @mina_mod:\n${await link("100")}\n`);
+console.log(`\nDemo dashboard ready. Log in as super admin @mina_mod:\n${await link("100")}\n`);

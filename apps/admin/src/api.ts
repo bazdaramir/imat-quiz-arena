@@ -50,6 +50,17 @@ export const api = {
   exchange: (token: string) => request<{ csrf: string }>("POST", "/auth/exchange", { token }),
   me: () => request<Me>("GET", "/me"),
   logout: () => request<{ ok: boolean }>("POST", "/auth/logout"),
+  overview: () => request<Overview>("GET", "/overview"),
+  users: (q: string) => request<{ items: UserRow[] }>("GET", `/users?q=${encodeURIComponent(q)}`),
+  updateUser: (
+    tg: string,
+    body: { banned?: boolean; restricted?: boolean; clearFlags?: boolean; roles?: string[] },
+  ) => request<{ ok: true }>("POST", `/users/${encodeURIComponent(tg)}`, body),
+  reports: () => request<{ items: ReportRow[] }>("GET", "/reports"),
+  resolveReport: (id: string, action: "dismiss" | "suspend" | "restore") =>
+    request<{ ok: true }>("POST", `/reports/${encodeURIComponent(id)}`, { action }),
+  announce: (text: string) => request<{ ok: true; groups: number }>("POST", "/announcements", { text }),
+  audit: () => request<{ items: AuditRow[] }>("GET", "/audit"),
   topics: () => request<Topic[]>("GET", "/topics"),
   submissions: (status: string, mine: boolean) =>
     request<{ items: SubmissionSummary[] }>(
@@ -166,4 +177,44 @@ export interface ActionResult {
   status: string;
   revision: number;
   publishedQuestion: string | null;
+}
+
+export interface Overview {
+  users: number;
+  activeWeek: number;
+  questions: number;
+  drafts: number;
+  pendingSubmissions: number;
+  games: number;
+  gamesWeek: number;
+  openReports: number;
+}
+
+export interface UserRow {
+  tg: string;
+  name: string;
+  username: string | null;
+  xp: number;
+  level: number;
+  games: number;
+  banned: boolean;
+  restricted: boolean;
+  roles: string[];
+  openFlags: number;
+}
+
+export interface ReportRow {
+  publicId: string;
+  snippet: string;
+  status: string;
+  count: number;
+  reasons: string[];
+}
+
+export interface AuditRow {
+  actor: string | null;
+  action: string;
+  entityType: string;
+  entityId: string;
+  at: number;
 }

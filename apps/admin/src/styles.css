@@ -475,3 +475,40 @@ input[dir="auto"] {
     font-size: 26px;
   }
 }
+
+.nav {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  min-width: 0;
+}
+
+.stats.big b {
+  font-size: 30px;
+  font-weight: 500;
+  color: var(--gold-strong);
+}
+
+.stats.big .stat {
+  padding: 18px 10px;
+}
+
+.row.user {
+  grid-template-columns: 180px 1fr auto;
+}
+
+@media (max-width: 900px) {
+  .row.user {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 900px) {
+  .topbar {
+    flex-wrap: wrap;
+  }
+  .nav {
+    order: 5;
+    width: 100%;
+  }
+}

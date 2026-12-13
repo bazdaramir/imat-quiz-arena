@@ -51,6 +51,7 @@ describe.skipIf(!url)("PgRepo (real Postgres)", () => {
       "0002_question_bank_v2.sql",
       "0003_contributions.sql",
       "0004_serverless_and_modes.sql",
+      "0005_progression_and_admin.sql",
     ]);
     expect(await runMigrations(pool)).toEqual([]);
     await seed(pool, "777");
@@ -377,5 +378,73 @@ describe.skipIf(!url)("leaderboards, daily results and DB asset store on real Po
     await store.put(key, Buffer.from("abc"), "image/png");
     expect((await store.get(key))!.toString()).toBe("abc");
     expect(await store.get(`${"c".repeat(64)}.png`)).toBeNull();
+  });
+});
+
+describe.skipIf(!url)("progression, reports and administration on real Postgres", () => {
+  const { db, pool } = createDb(url ?? "postgres://invalid");
+  const repo = new PgRepo(db, new MemoryAssetStore());
+  afterAll(() => pool.end());
+
+  it("works", async () => {
+    await repo.upsertUser({ tgUserId: "701", firstName: "Rank", username: "rank" });
+    const rating = { mu: 25, sigma: 8, ratedGames: 5 };
+    await repo.saveSeasonRating("2026-11", "701", { ...rating, ordinal: 1 });
+    expect(await repo.getSeasonRating("2026-12", "701")).toBeNull();
+    expect(await repo.getPreviousRating("2026-12", "701")).toEqual(rating);
+    await repo.saveSeasonRating("2026-12", "701", { ...rating, ordinal: 3 });
+    await repo.saveSeasonRating("2026-12", "701", { ...rating, ordinal: 4 });
+    expect((await repo.seasonBoard("2026-12", 5, 10))[0]).toMatchObject({ tg: "701", ordinal: 4 });
+    expect(await repo.seasonPosition("2026-12", "701", 5)).toEqual({ position: 0, total: 1 });
+
+    await repo.addTopicStats("701", "Biology", 2, 1, 5000);
+    await repo.addTopicStats("701", "Biology", 1, 1, 1000);
+    expect(await repo.topicStats("701")).toEqual([
+      { topic: "Biology", answered: 3, correct: 2, totalMs: 6000 },
+    ]);
+    await repo.saveDailyResult("2026-12-12", "701", { points: 1, correct: 1, total: 5, totalMs: 1 });
+    expect(await repo.playerProgress("701", "2026-12-13")).toMatchObject({
+      correct: 2,
+      dailyStreak: 1,
+      games: 0,
+    });
+    expect(await repo.awardAchievement("701", "daily_3")).toBe(true);
+    expect(await repo.awardAchievement("701", "daily_3")).toBe(false);
+    expect(await repo.listAchievements("701")).toEqual(["daily_3"]);
+    expect(await repo.saveSurvival("701", 4)).toBe(true);
+    expect(await repo.saveSurvival("701", 2)).toBe(false);
+    expect((await repo.survivalBoard(3))[0]).toMatchObject({ tg: "701", points: 4 });
+
+    const id = (await repo.exportQuestions({ limit: 1, newestFirst: true }))[0]!.publicId;
+    expect(await repo.createReport(id, "701", "Duplicate")).toBe(1);
+    expect(await repo.createReport(id, "701", "Duplicate")).toBeNull();
+    expect((await repo.listReports())[0]).toMatchObject({ publicId: id, count: 1, reasons: ["Duplicate"] });
+    await repo.setQuestionStatus(id, "DRAFT");
+    await repo.setQuestionStatus(id, "PUBLISHED");
+    await repo.resolveReports(id, "DISMISSED");
+    expect(await repo.listReports()).toEqual([]);
+
+    await repo.upsertGroup({ tgChatId: "-100777", title: "G", type: "supergroup" }, "Europe/Rome");
+    await repo.updateGroupSettings("-100777", { weeklyDigest: false });
+    const g = (await repo.activeGroups()).find((x) => x.chatId === "-100777")!;
+    expect((g.settings as { weeklyDigest: boolean }).weeklyDigest).toBe(false);
+    await repo.enqueueChatNotification("-100777", "digest", { html: "hi" });
+    const jobs = await repo.claimNotifications(50, Date.now() + 1000);
+    expect(jobs.find((j) => j.kind === "digest")?.tg).toBe("-100777");
+
+    await repo.setUserRestrictions("701", { restricted: true });
+    expect((await repo.searchUsers("rank", 5))[0]).toMatchObject({
+      tg: "701",
+      restricted: true,
+      banned: false,
+    });
+    expect(await repo.expireDrafts(0)).toBe(0);
+    expect(await repo.flagFastAnswerers(1000, 1000)).toBe(0);
+    await repo.clearFlags("701");
+    expect((await repo.overview(0)).users).toBeGreaterThan(0);
+    expect((await repo.listAudit(5)).length).toBeGreaterThan(0);
+    expect(await repo.gameQuestionIds("nope")).toEqual([]);
+    await repo.anonymizeUser("701");
+    expect((await repo.searchUsers("701", 5))[0]).toMatchObject({ name: "Deleted user", username: null });
   });
 });

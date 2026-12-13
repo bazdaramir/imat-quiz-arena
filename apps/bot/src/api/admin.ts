@@ -4,10 +4,11 @@ import { extname, join, normalize, sep } from "node:path";
 import { SUBMISSION_STATUSES, type SubmissionAction, type SubmissionStatus } from "@imat/core";
 import { normalizeForDuplicates, toPlainText } from "@imat/content";
 import type { QuestionCardInput } from "@imat/render";
-import { permissionsOf, type Permission, type StaffRole } from "@imat/shared";
+import { permissionsOf, STAFF_ROLES, type Permission, type StaffRole } from "@imat/shared";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { EMPTY_PAYLOAD, type ContributionService } from "../contrib/service.ts";
+import { announcementHtml } from "../progress/maintenance.ts";
 import type { Logger } from "../logger.ts";
 import type { Repo, SubmissionRow } from "../repo/types.ts";
 
@@ -522,6 +523,98 @@ export function registerAdminApi(app: FastifyInstance, d: AdminApiDeps): void {
     );
     return { ok: true, unchanged: saved!.unchanged };
   });
+
+  // ── overview, users, reports, announcements, audit ──
+  app.get("/api/v1/overview", { preHandler: guard("stats.read") }, async () =>
+    d.repo.overview(now() - 7 * 24 * 3600_000),
+  );
+
+  app.get("/api/v1/users", { preHandler: guard("user.read") }, async (req) => {
+    const q = String((req.query as { q?: string }).q ?? "").slice(0, 60);
+    return { items: await d.repo.searchUsers(q, 50) };
+  });
+
+  const userPatch = z.object({
+    banned: z.boolean().optional(),
+    restricted: z.boolean().optional(),
+    clearFlags: z.boolean().optional(),
+    roles: z.array(z.enum(STAFF_ROLES)).optional(),
+  });
+  app.post("/api/v1/users/:id", { preHandler: guard("user.moderate") }, async (req, reply) => {
+    const tg = (req.params as { id: string }).id;
+    const body = userPatch.safeParse(req.body);
+    if (!/^\d{1,20}$/.test(tg) || !body.success) return problem(reply, 400, "Invalid request.");
+    const { banned, restricted, clearFlags, roles } = body.data;
+    const target = await d.repo.getStaffRoles(tg);
+    if (target.length && !req.auth!.permissions.has("role.manage")) {
+      return problem(reply, 403, "Only a super admin can change staff members.");
+    }
+    if (roles) {
+      if (!req.auth!.permissions.has("role.manage"))
+        return problem(reply, 403, "Only a super admin can change roles.");
+      // Never lock yourself out.
+      if (tg === req.auth!.tg && !roles.includes("SUPER_ADMIN"))
+        return problem(reply, 409, "You can't remove your own super admin role.");
+      await d.repo.setStaffRoles(tg, roles, req.auth!.tg);
+      await d.repo.deleteUserSessions(tg);
+    }
+    if (banned !== undefined || restricted !== undefined) {
+      if (tg === req.auth!.tg) return problem(reply, 409, "You can't restrict yourself.");
+      await d.repo.setUserRestrictions(tg, { banned, restricted });
+    }
+    if (clearFlags) await d.repo.clearFlags(tg);
+    await d.repo.appendAudit({
+      actorTg: req.auth!.tg,
+      action: "user.update",
+      entityType: "user",
+      entityId: tg,
+      after: body.data,
+    });
+    return { ok: true };
+  });
+
+  app.get("/api/v1/reports", { preHandler: guard("submission.review") }, async () => ({
+    items: await d.repo.listReports(),
+  }));
+
+  app.post("/api/v1/reports/:id", { preHandler: guard("question.publish") }, async (req, reply) => {
+    const id = (req.params as { id: string }).id;
+    const body = z.object({ action: z.enum(["dismiss", "suspend", "restore"]) }).safeParse(req.body);
+    if (!(await oneQuestion(id)) || !body.success) return problem(reply, 400, "Invalid request.");
+    const { action } = body.data;
+    if (action === "suspend") await d.repo.setQuestionStatus(id, "DRAFT");
+    if (action === "restore") await d.repo.setQuestionStatus(id, "PUBLISHED");
+    await d.repo.resolveReports(id, action === "suspend" ? "RESOLVED" : "DISMISSED");
+    await d.repo.appendAudit({
+      actorTg: req.auth!.tg,
+      action: `report.${action}`,
+      entityType: "question",
+      entityId: id,
+    });
+    return { ok: true };
+  });
+
+  app.post("/api/v1/announcements", { preHandler: guard("settings.manage") }, async (req, reply) => {
+    const body = z.object({ text: z.string().trim().min(3).max(800) }).safeParse(req.body);
+    if (!body.success) return problem(reply, 400, "Write 3 to 800 characters.");
+    const groups = await d.repo.activeGroups();
+    for (const g of groups)
+      await d.repo.enqueueChatNotification(g.chatId, "announcement", {
+        html: announcementHtml(body.data.text),
+      });
+    await d.repo.appendAudit({
+      actorTg: req.auth!.tg,
+      action: "announcement.send",
+      entityType: "announcement",
+      entityId: String(now()),
+      after: { groups: groups.length },
+    });
+    return { ok: true, groups: groups.length };
+  });
+
+  app.get("/api/v1/audit", { preHandler: guard("audit.read") }, async () => ({
+    items: await d.repo.listAudit(100),
+  }));
 
   // ── dashboard static files ──
   if (d.staticDir) {

@@ -106,6 +106,8 @@ writeFileSync(
   JSON.stringify(
     {
       version: 3,
+      // Hobby plan: once a day (16:30 UTC = 20:00 in Tehran).
+      crons: [{ path: "/api/cron", schedule: "30 16 * * *" }],
       routes: [
         { src: "/(telegram/webhook|healthz|api/.*)", dest: "/api" },
         { src: "/admin", status: 302, headers: { location: "/admin/" } },

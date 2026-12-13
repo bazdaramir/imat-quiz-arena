@@ -87,7 +87,7 @@ export function revealCaption(r: RevealSummary, n: number, total: number, topic:
 
 const MEDALS = ["🥇", "🥈", "🥉"];
 
-export function resultsText(ranking: RankedPlayer[], xp: XpUpdate[]): string {
+export function resultsText(ranking: RankedPlayer[], xp: XpUpdate[], notes?: Map<string, string>): string {
   const byUser = new Map(xp.map((x) => [x.tgUserId, x]));
   const lines = ranking.map((r) => {
     const u = byUser.get(r.userId);
@@ -102,7 +102,9 @@ export function resultsText(ranking: RankedPlayer[], xp: XpUpdate[]): string {
         total: r.totalQuestions,
         xp: r.xpGained,
         level,
-      }) + up
+      }) +
+      up +
+      (notes?.get(r.userId) ? `\n   ↳ ${escapeHtml(notes.get(r.userId)!)}` : "")
     );
   });
   return [t("results.title"), ...lines].join("\n");
@@ -111,5 +113,6 @@ export function resultsText(ranking: RankedPlayer[], xp: XpUpdate[]): string {
 export function resultsKeyboard(secret: string, shortId: string, botUsername: string): InlineKeyboard {
   return new InlineKeyboard()
     .text(t("results.btn.again"), signCallback(secret, { kind: "p", shortId }))
-    .url(t("results.btn.stats"), `https://t.me/${botUsername}?start=me`);
+    .url(t("results.btn.stats"), `https://t.me/${botUsername}?start=me`)
+    .url(t("results.btn.report"), `https://t.me/${botUsername}?start=report_${shortId}`);
 }

@@ -6,3 +6,5 @@ export * from "./selection.ts";
 export * from "./rng.ts";
 export * from "./engine.ts";
 export * from "./submission.ts";
+export * from "./rating.ts";
+export * from "./achievements.ts";

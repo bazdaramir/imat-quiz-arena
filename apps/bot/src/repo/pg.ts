@@ -1,5 +1,11 @@
 import { randomInt } from "node:crypto";
-import type { GameSettings, QuestionCandidate, SubmissionStatus } from "@imat/core";
+import {
+  streakOf,
+  type GameSettings,
+  type PlayerProgress,
+  type QuestionCandidate,
+  type SubmissionStatus,
+} from "@imat/core";
 import { parseGroupSettings, type StaffRole } from "@imat/shared";
 import { and, eq, inArray, sql } from "drizzle-orm";
 import { LocalAssetStore, type AssetStore } from "../assets/store.ts";
@@ -7,7 +13,14 @@ import type { Db } from "../db/client.ts";
 import * as t from "../db/schema.ts";
 import type {
   BotStats,
+  AdminUserRow,
+  AuditRow,
   ContributorStats,
+  Overview,
+  RankRow,
+  ReportRow,
+  SeasonRating,
+  TopicStat,
   DailyResult,
   LeaderRow,
   NotificationJob,
@@ -1048,12 +1061,11 @@ export class PgRepo implements Repo {
       attempts: number;
     }>(sql`
       UPDATE notifications n SET status = 'SENDING', attempts = n.attempts + 1
-      FROM users u
       WHERE n.id IN (
         SELECT id FROM notifications WHERE status = 'PENDING' AND send_after <= ${new Date(now)}
         ORDER BY send_after, id LIMIT ${limit} FOR UPDATE SKIP LOCKED
-      ) AND u.id = n.user_id
-      RETURNING n.id, u.tg_user_id AS tg, n.kind, n.payload, n.attempts`);
+      )
+      RETURNING n.id, coalesce(n.chat_id, (SELECT tg_user_id FROM users u WHERE u.id = n.user_id)) AS tg, n.kind, n.payload, n.attempts`);
     return res.rows.map((r) => ({
       id: String(r.id),
       tg: String(r.tg),
@@ -1168,6 +1180,321 @@ export class PgRepo implements Repo {
       FROM daily_results d JOIN users u ON u.id = d.user_id
       WHERE d.day = ${day}::date ORDER BY d.points DESC, d.total_ms ASC LIMIT ${limit}`);
     return this.leaders(res.rows);
+  }
+
+  // ───────────── progression, reports, administration ─────────────
+
+  private rating(r: { mu: number; sigma: number; rated_games: number } | undefined): SeasonRating | null {
+    return r ? { mu: r.mu, sigma: r.sigma, ratedGames: r.rated_games } : null;
+  }
+
+  async getSeasonRating(season: string, tg: string): Promise<SeasonRating | null> {
+    const res = await this.db.execute<{ mu: number; sigma: number; rated_games: number }>(sql`
+      SELECT mu, sigma, rated_games FROM season_ratings WHERE season = ${season} AND user_id = ${userIdOf(tg)}`);
+    return this.rating(res.rows[0]);
+  }
+
+  async getPreviousRating(season: string, tg: string): Promise<SeasonRating | null> {
+    const res = await this.db.execute<{ mu: number; sigma: number; rated_games: number }>(sql`
+      SELECT mu, sigma, rated_games FROM season_ratings WHERE season < ${season} AND user_id = ${userIdOf(tg)}
+      ORDER BY season DESC LIMIT 1`);
+    return this.rating(res.rows[0]);
+  }
+
+  async saveSeasonRating(season: string, tg: string, r: SeasonRating & { ordinal: number }): Promise<void> {
+    await this.db.execute(sql`
+      INSERT INTO season_ratings (season, user_id, mu, sigma, ordinal, rated_games)
+      VALUES (${season}, ${userIdOf(tg)}, ${r.mu}, ${r.sigma}, ${r.ordinal}, ${r.ratedGames})
+      ON CONFLICT (season, user_id) DO UPDATE SET mu = EXCLUDED.mu, sigma = EXCLUDED.sigma,
+        ordinal = EXCLUDED.ordinal, rated_games = EXCLUDED.rated_games, updated_at = now()`);
+  }
+
+  async seasonBoard(season: string, minGames: number, limit: number): Promise<RankRow[]> {
+    const res = await this.db.execute<{ tg: number; name: string; ordinal: number; rated_games: number }>(sql`
+      SELECT u.tg_user_id AS tg, u.first_name AS name, r.ordinal, r.rated_games
+      FROM season_ratings r JOIN users u ON u.id = r.user_id
+      WHERE r.season = ${season} AND r.rated_games >= ${minGames} AND NOT u.is_banned
+      ORDER BY r.ordinal DESC, r.user_id LIMIT ${limit}`);
+    return res.rows.map((r) => ({
+      tg: String(r.tg),
+      name: r.name,
+      ordinal: r.ordinal,
+      ratedGames: r.rated_games,
+    }));
+  }
+
+  async seasonPosition(season: string, tg: string, minGames: number) {
+    const res = await this.db.execute<{ position: number; total: number }>(sql`
+      WITH placed AS (
+        SELECT r.user_id, row_number() OVER (ORDER BY r.ordinal DESC, r.user_id) - 1 AS position, count(*) OVER () AS total
+        FROM season_ratings r JOIN users u ON u.id = r.user_id
+        WHERE r.season = ${season} AND r.rated_games >= ${minGames} AND NOT u.is_banned)
+      SELECT position::int, total::int FROM placed WHERE user_id = ${userIdOf(tg)}`);
+    return res.rows[0] ?? null;
+  }
+
+  async markGameRated(gameId: string): Promise<void> {
+    await this.db.execute(sql`UPDATE games SET rated = TRUE WHERE id = ${Number(gameId)}`);
+  }
+
+  async addTopicStats(
+    tg: string,
+    topic: string,
+    answered: number,
+    correct: number,
+    totalMs: number,
+  ): Promise<void> {
+    await this.db.execute(sql`
+      INSERT INTO user_topic_stats (user_id, topic, answered, correct, total_ms)
+      VALUES (${userIdOf(tg)}, ${topic}, ${answered}, ${correct}, ${totalMs})
+      ON CONFLICT (user_id, topic) DO UPDATE SET answered = user_topic_stats.answered + EXCLUDED.answered,
+        correct = user_topic_stats.correct + EXCLUDED.correct, total_ms = user_topic_stats.total_ms + EXCLUDED.total_ms`);
+  }
+
+  async topicStats(tg: string): Promise<TopicStat[]> {
+    const res = await this.db.execute<{
+      topic: string;
+      answered: number;
+      correct: number;
+      total_ms: string;
+    }>(sql`
+      SELECT topic, answered, correct, total_ms FROM user_topic_stats WHERE user_id = ${userIdOf(tg)} ORDER BY answered DESC`);
+    return res.rows.map((r) => ({
+      topic: r.topic,
+      answered: r.answered,
+      correct: r.correct,
+      totalMs: Number(r.total_ms),
+    }));
+  }
+
+  async playerProgress(tg: string, today: string): Promise<PlayerProgress> {
+    const res = await this.db.execute<{
+      games: number;
+      wins: number;
+      correct: number;
+      survival: number;
+      approved: number;
+    }>(sql`
+      SELECT
+        (SELECT count(*)::int FROM game_players gp WHERE gp.user_id = u.id) AS games,
+        (SELECT count(*)::int FROM game_players gp WHERE gp.user_id = u.id AND gp.final_rank = 1
+           AND (SELECT count(*) FROM game_players o WHERE o.game_id = gp.game_id) > 1) AS wins,
+        (SELECT coalesce(sum(correct), 0)::int FROM user_topic_stats s WHERE s.user_id = u.id) AS correct,
+        (SELECT coalesce(max(best), 0)::int FROM survival_bests b WHERE b.user_id = u.id) AS survival,
+        (SELECT count(*)::int FROM submissions sb WHERE sb.user_id = u.id AND sb.status = 'APPROVED') AS approved
+      FROM users u WHERE u.tg_user_id = ${tg}::bigint`);
+    const days = await this.db.execute<{ day: string }>(sql`
+      SELECT to_char(day, 'YYYY-MM-DD') AS day FROM daily_results WHERE user_id = ${userIdOf(tg)} ORDER BY day DESC LIMIT 400`);
+    const r = res.rows[0];
+    return {
+      games: r?.games ?? 0,
+      wins: r?.wins ?? 0,
+      correct: r?.correct ?? 0,
+      dailyStreak: streakOf(
+        days.rows.map((d) => d.day),
+        today,
+      ),
+      survivalBest: r?.survival ?? 0,
+      approvedQuestions: r?.approved ?? 0,
+    };
+  }
+
+  async awardAchievement(tg: string, code: string): Promise<boolean> {
+    const res = await this.db.execute(sql`
+      INSERT INTO user_achievements (user_id, code) VALUES (${userIdOf(tg)}, ${code}) ON CONFLICT DO NOTHING`);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async listAchievements(tg: string): Promise<string[]> {
+    const res = await this.db.execute<{ code: string }>(
+      sql`SELECT code FROM user_achievements WHERE user_id = ${userIdOf(tg)} ORDER BY awarded_at`,
+    );
+    return res.rows.map((r) => r.code);
+  }
+
+  async saveSurvival(tg: string, score: number): Promise<boolean> {
+    const res = await this.db.execute(sql`
+      INSERT INTO survival_bests (user_id, best) VALUES (${userIdOf(tg)}, ${score})
+      ON CONFLICT (user_id) DO UPDATE SET best = EXCLUDED.best, updated_at = now() WHERE survival_bests.best < EXCLUDED.best`);
+    return (res.rowCount ?? 0) > 0;
+  }
+
+  async survivalBoard(limit: number) {
+    const res = await this.db.execute<{ tg: number; name: string; points: number; games: number }>(sql`
+      SELECT u.tg_user_id AS tg, u.first_name AS name, b.best AS points, 0 AS games
+      FROM survival_bests b JOIN users u ON u.id = b.user_id WHERE NOT u.is_banned ORDER BY b.best DESC, b.updated_at LIMIT ${limit}`);
+    return this.leaders(res.rows);
+  }
+
+  async createReport(publicId: string, tg: string, reason: string): Promise<number | null> {
+    const ins = await this.db.execute(sql`
+      INSERT INTO question_reports (question_id, user_id, reason)
+      SELECT q.id, ${userIdOf(tg)}, ${reason} FROM questions q WHERE q.public_id = ${publicId}
+      ON CONFLICT DO NOTHING`);
+    if ((ins.rowCount ?? 0) === 0) return null;
+    const res = await this.db.execute<{ n: number }>(sql`
+      SELECT count(*)::int AS n FROM question_reports r JOIN questions q ON q.id = r.question_id
+      WHERE q.public_id = ${publicId} AND r.status = 'OPEN'`);
+    return res.rows[0]?.n ?? 0;
+  }
+
+  async listReports(): Promise<ReportRow[]> {
+    const res = await this.db.execute<{
+      public_id: string;
+      text: string;
+      status: string;
+      n: number;
+      reasons: string[];
+    }>(sql`
+      SELECT q.public_id, v.text, q.status, count(*)::int AS n, array_agg(r.reason) AS reasons
+      FROM question_reports r JOIN questions q ON q.id = r.question_id JOIN question_versions v ON v.id = q.current_version_id
+      WHERE r.status = 'OPEN' GROUP BY q.id, v.text ORDER BY n DESC LIMIT 100`);
+    return res.rows.map((r) => ({
+      publicId: r.public_id,
+      snippet: r.text.slice(0, 160),
+      status: r.status,
+      count: r.n,
+      reasons: r.reasons,
+    }));
+  }
+
+  async resolveReports(publicId: string, status: "RESOLVED" | "DISMISSED"): Promise<void> {
+    await this.db.execute(sql`
+      UPDATE question_reports SET status = ${status}::report_status
+      WHERE status = 'OPEN' AND question_id = (SELECT id FROM questions WHERE public_id = ${publicId})`);
+  }
+
+  async setQuestionStatus(publicId: string, status: "DRAFT" | "PUBLISHED" | "ARCHIVED"): Promise<void> {
+    await this.db.execute(sql`
+      UPDATE questions SET status = ${status}, updated_at = now(), archived_at = ${status === "ARCHIVED" ? new Date() : null}
+      WHERE public_id = ${publicId}`);
+  }
+
+  async updateGroupSettings(chatId: string, patch: Record<string, unknown>): Promise<void> {
+    await this.db.execute(
+      sql`UPDATE groups SET settings = settings || ${JSON.stringify(patch)}::jsonb WHERE tg_chat_id = ${chatId}::bigint`,
+    );
+  }
+
+  async activeGroups() {
+    const res = await this.db.execute<{ chat: number; settings: unknown; timezone: string }>(sql`
+      SELECT tg_chat_id AS chat, settings, timezone FROM groups WHERE is_active`);
+    return res.rows.map((r) => ({ chatId: String(r.chat), settings: r.settings, timezone: r.timezone }));
+  }
+
+  async enqueueChatNotification(
+    chatId: string,
+    kind: string,
+    payload: Record<string, unknown>,
+  ): Promise<void> {
+    await this.db.execute(sql`
+      INSERT INTO notifications (chat_id, kind, payload) VALUES (${chatId}::bigint, ${kind}, ${JSON.stringify(payload)}::jsonb)`);
+  }
+
+  async searchUsers(q: string, limit: number): Promise<AdminUserRow[]> {
+    const res = await this.db.execute<Record<string, unknown>>(sql`
+      SELECT u.tg_user_id AS tg, u.first_name AS name, u.username, u.xp, u.level, u.is_banned, u.is_restricted,
+        (SELECT count(*)::int FROM game_players gp WHERE gp.user_id = u.id) AS games,
+        (SELECT coalesce(array_agg(role ORDER BY role), '{}') FROM staff_roles sr WHERE sr.user_id = u.id) AS roles,
+        (SELECT count(*)::int FROM user_flags f WHERE f.user_id = u.id AND f.status = 'OPEN') AS flags
+      FROM users u
+      ${q ? sql`WHERE strpos(lower(u.first_name || ' ' || coalesce(u.username, '') || ' ' || u.tg_user_id::text), lower(${q})) > 0` : sql``}
+      ORDER BY u.last_seen_at DESC LIMIT ${limit}`);
+    return res.rows.map((r) => ({
+      tg: String(r.tg),
+      name: String(r.name ?? ""),
+      username: (r.username as string | null) ?? null,
+      xp: Number(r.xp),
+      level: Number(r.level),
+      games: Number(r.games),
+      banned: Boolean(r.is_banned),
+      restricted: Boolean(r.is_restricted),
+      roles: (r.roles as string[]) ?? [],
+      openFlags: Number(r.flags),
+    }));
+  }
+
+  async setUserRestrictions(tg: string, patch: { banned?: boolean; restricted?: boolean }): Promise<void> {
+    await this.db.execute(sql`
+      UPDATE users SET is_banned = coalesce(${patch.banned ?? null}::boolean, is_banned),
+                       is_restricted = coalesce(${patch.restricted ?? null}::boolean, is_restricted)
+      WHERE tg_user_id = ${tg}::bigint`);
+  }
+
+  async anonymizeUser(tg: string): Promise<void> {
+    await this.db.transaction(async (tx) => {
+      await tx.execute(sql`DELETE FROM sessions WHERE user_id = ${userIdOf(tg)}`);
+      await tx.execute(sql`UPDATE users SET active_submission_id = NULL WHERE tg_user_id = ${tg}::bigint`);
+      await tx.execute(
+        sql`UPDATE submissions SET status = 'ARCHIVED' WHERE user_id = ${userIdOf(tg)} AND status IN ('DRAFT', 'NEEDS_REVISION', 'PENDING_REVIEW')`,
+      );
+      await tx.execute(
+        sql`UPDATE users SET first_name = 'Deleted user', last_name = NULL, username = NULL, language_code = NULL WHERE tg_user_id = ${tg}::bigint`,
+      );
+    });
+  }
+
+  async expireDrafts(olderThanMs: number): Promise<number> {
+    const res = await this.db.execute(sql`
+      UPDATE submissions SET status = 'ARCHIVED', updated_at = now() WHERE status = 'DRAFT' AND updated_at < ${new Date(olderThanMs)}`);
+    return res.rowCount ?? 0;
+  }
+
+  async flagFastAnswerers(minAnswers: number, medianMs: number): Promise<number> {
+    const res = await this.db.execute(sql`
+      INSERT INTO user_flags (user_id, kind, evidence)
+      SELECT a.user_id, 'FAST_ANSWERS', jsonb_build_object('median_ms', percentile_cont(0.5) WITHIN GROUP (ORDER BY a.latency_ms), 'answers', count(*))
+      FROM answers a WHERE a.correct
+      GROUP BY a.user_id
+      HAVING count(*) >= ${minAnswers} AND percentile_cont(0.5) WITHIN GROUP (ORDER BY a.latency_ms) < ${medianMs}
+        AND NOT EXISTS (SELECT 1 FROM user_flags f WHERE f.user_id = a.user_id AND f.kind = 'FAST_ANSWERS')`);
+    return res.rowCount ?? 0;
+  }
+
+  async clearFlags(tg: string): Promise<void> {
+    await this.db.execute(
+      sql`UPDATE user_flags SET status = 'CLEARED' WHERE user_id = ${userIdOf(tg)} AND status = 'OPEN'`,
+    );
+  }
+
+  async listAudit(limit: number): Promise<AuditRow[]> {
+    const res = await this.db.execute<{
+      actor: string | null;
+      action: string;
+      entity_type: string;
+      entity_id: string;
+      at: Date;
+    }>(sql`
+      SELECT u.first_name AS actor, a.action, a.entity_type, a.entity_id, a.at
+      FROM audit_log a LEFT JOIN users u ON u.id = a.actor_user_id ORDER BY a.id DESC LIMIT ${limit}`);
+    return res.rows.map((r) => ({
+      actor: r.actor,
+      action: r.action,
+      entityType: r.entity_type,
+      entityId: r.entity_id,
+      at: new Date(r.at).getTime(),
+    }));
+  }
+
+  async overview(since: number): Promise<Overview> {
+    const res = await this.db.execute<Record<keyof Overview, number>>(sql`
+      SELECT (SELECT count(*) FROM users)::int AS "users",
+             (SELECT count(*) FROM users WHERE last_seen_at >= ${new Date(since)})::int AS "activeWeek",
+             (SELECT count(*) FROM questions WHERE status = 'PUBLISHED')::int AS "questions",
+             (SELECT count(*) FROM questions WHERE status = 'DRAFT')::int AS "drafts",
+             (SELECT count(*) FROM submissions WHERE status IN ('PENDING_REVIEW', 'UNDER_REVIEW'))::int AS "pendingSubmissions",
+             (SELECT count(*) FROM games)::int AS "games",
+             (SELECT count(*) FROM games WHERE created_at >= ${new Date(since)})::int AS "gamesWeek",
+             (SELECT count(*) FROM question_reports WHERE status = 'OPEN')::int AS "openReports"`);
+    return res.rows[0]!;
+  }
+
+  async gameQuestionIds(shortId: string): Promise<string[]> {
+    const res = await this.db.execute<{ public_id: string }>(sql`
+      SELECT q.public_id FROM game_questions gq JOIN games g ON g.id = gq.game_id
+      JOIN question_versions v ON v.id = gq.question_version_id JOIN questions q ON q.id = v.question_id
+      WHERE g.short_id = ${shortId} AND g.status = 'FINISHED' ORDER BY gq.q_index`);
+    return res.rows.map((r) => r.public_id);
   }
 
   async getUserSummary(tgUserId: string): Promise<UserSummary | null> {

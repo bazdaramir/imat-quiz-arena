@@ -20,6 +20,8 @@ import { GameRuntime } from "./runtime/game-runtime.ts";
 import { RedisSnapshotStore } from "./state/snapshot.ts";
 import { BOT_COMMANDS } from "./telegram/commands.ts";
 import { RedisKv } from "./state/kv.ts";
+import { ProgressService } from "./progress/service.ts";
+import { runMaintenance } from "./progress/maintenance.ts";
 import { OutboundQueue } from "./telegram/outbound-queue.ts";
 
 const config = loadConfig();
@@ -65,6 +67,7 @@ const bot = createBot({
   renderPreview,
   kv: new RedisKv(redis),
   cards,
+  progress: new ProgressService(repo, new RedisKv(redis)),
   createLoginLink: loginLinkFactory(repo, adminOrigin),
   downloadFile: async (fileId) => {
     const file = await bot.api.getFile(fileId);
@@ -82,7 +85,10 @@ bot.api.config.use(async (prev, method, payload, signal) => {
 });
 bot.api.config.use(autoRetry({ maxRetryAttempts: 5, maxDelaySeconds: 60 }));
 
+const kv = new RedisKv(redis);
+const progress = new ProgressService(repo, kv);
 runtime = new GameRuntime({
+  progress,
   api: bot.api,
   repo,
   snapshots: new RedisSnapshotStore(redis),
@@ -140,6 +146,10 @@ const notifications = new NotificationSender({
   metrics,
 });
 notifications.start();
+const maintenance = setInterval(
+  () => void runMaintenance(repo, kv).catch((err) => log.error({ err }, "maintenance failed")),
+  3600_000,
+);
 
 if (config.WEBHOOK_URL) {
   await bot.api.setWebhook(`${config.WEBHOOK_URL.replace(/\/$/, "")}${WEBHOOK_PATH}`, {
@@ -160,6 +170,7 @@ const shutdown = async (signal: string) => {
   log.info({ signal }, "shutting down");
   await bot.stop().catch(() => undefined);
   notifications.stop();
+  clearInterval(maintenance);
   await runtime.idle();
   await server.close();
   await renderPool.close();

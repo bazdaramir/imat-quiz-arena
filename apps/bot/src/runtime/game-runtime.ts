@@ -40,6 +40,7 @@ import {
   revealCaption,
 } from "../telegram/texts.ts";
 import type { CardRef, CardService } from "./cards.ts";
+import type { ProgressService } from "../progress/service.ts";
 import type { Distributed, GameTimer } from "./distributed.ts";
 
 export interface RuntimeOptions {
@@ -60,6 +61,8 @@ export interface RuntimeOptions {
   seenHistoryGames?: number;
   xp?: XpSettings;
   rng?: Rng;
+  /** Ranked rating, achievements and statistics after a finished game. */
+  progress?: ProgressService;
   /**
    * Serverless mode: no state is kept between calls. Every operation locks the chat, loads the game
    * from the snapshot store, runs, waits for all effects and releases; timers go to the scheduler.
@@ -76,6 +79,7 @@ interface Live {
   timers: Map<TimerKind, ReturnType<typeof setTimeout>>;
   lobbyEdit: { timer: ReturnType<typeof setTimeout> | null; lastAt: number; closed: boolean };
   xp: XpUpdate[];
+  notes?: Map<string, string>;
   candidates: QuestionCandidate[] | null;
 }
 
@@ -632,6 +636,11 @@ export class GameRuntime {
             };
           }),
         );
+        // Progression must never break a finished game.
+        live.notes = await this.o.progress?.onGameFinished(s, e.ranking).catch((err) => {
+          this.o.log.error({ err, gameId: s.gameId }, "progression failed");
+          return undefined;
+        });
         this.o.metrics.inc("games_finished_total");
         break;
       }
@@ -944,7 +953,7 @@ export class GameRuntime {
         avgMs: r.avgMs,
       })),
     });
-    const text = resultsText(ranking, live.xp);
+    const text = resultsText(ranking, live.xp, live.notes);
     const keyboard = resultsKeyboard(this.o.callbackSecret, s.shortId, this.o.botUsername);
     const fits = text.length <= 1000;
     await this.o.queue.run(s.chatId, () =>
